@@ -17,9 +17,11 @@ if hasattr(Qgis, "GeometryType"):
     LINE_GEOMETRY = Qgis.GeometryType.Line
     POLYGON_GEOMETRY = Qgis.GeometryType.Polygon
 else:                                                     # QGIS 3.22 – 3.28
-    POINT_GEOMETRY = QgsWkbTypes.PointGeometry
-    LINE_GEOMETRY = QgsWkbTypes.LineGeometry
-    POLYGON_GEOMETRY = QgsWkbTypes.PolygonGeometry
+    # Spelled with the enum name, although only QGIS 3 runs this branch: the Qt 6 check on plugins.qgis.org
+    # reads the source without running it and rejects the short form.
+    POINT_GEOMETRY = QgsWkbTypes.GeometryType.PointGeometry
+    LINE_GEOMETRY = QgsWkbTypes.GeometryType.LineGeometry
+    POLYGON_GEOMETRY = QgsWkbTypes.GeometryType.PolygonGeometry
 
 # Layer types (the Layers panel's per-type actions): Qgis.LayerType since 3.30 (and in QGIS 4); QgsMapLayerType before.
 if hasattr(Qgis, "LayerType"):
