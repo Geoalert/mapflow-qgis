@@ -95,6 +95,10 @@ FEATHER = {
     "book": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 '
             '3-3h7z"/>',
     "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    "folder-move": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'
+                   '<polyline points="12 10 15 13 12 16"/><line x1="8" y1="13" x2="15" y2="13"/>',
+    "sort": '<line x1="7" y1="4" x2="7" y2="20"/><polyline points="3 8 7 4 11 8"/>'
+            '<line x1="17" y1="20" x2="17" y2="4"/><polyline points="13 16 17 20 21 16"/>',
     "copy": '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>'
             '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     "sliders": '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" '

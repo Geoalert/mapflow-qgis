@@ -14,11 +14,12 @@ from ..core import formatting
 from ..core.failures import empty_list_text
 from ..core.messages import describe
 from ..core.models import PlannedProcessing, Processing, Status
+from ..core.sorting import DEFAULT_SORT, PROCESSING_SORTS
 from . import icons
 from .start_page import model_icon, status_pill, status_tip
 from .theme import set_prop, tokens
-from .widgets import (Card, ElidedLabel, Pill, Stars, button, clear_layout, event_pos, label, link, menu_action,
-                      rule, tool)
+from .widgets import (Card, ElidedLabel, Pill, SortButton, Stars, button, clear_layout, event_pos, label, link,
+                      menu_action, rule, tool)
 from ..core.guard import guarded
 
 FILTERS = (("all", "All"), ("running", "Running"), ("done", "Done"), ("attention", "Needs action"))
@@ -112,11 +113,12 @@ class ProcessingCard(Card):
             row.addStretch(1)
         else:
             row.addStretch(1)
-        more = tool("more", "More: run again, rename, download the area, delete")
+        more = tool("more", "More: run again, rename, move to another project, download the area, delete")
         menu = QMenu(more)
         menu_action(menu, "copy", "Run again with these settings", lambda: page.duplicate.emit(pid))
         if page.can_manage:
             menu_action(menu, "edit", "Rename…", lambda: page.rename.emit(pid))
+            menu_action(menu, "folder-move", "Move to another project…", lambda: page.move.emit(pid))
         menu_action(menu, "download", "Download the area (AOI)…", lambda: page.downloadAoi.emit(pid))
         menu_action(menu, "globe", "Open in Mapflow Web", lambda: page.openWeb.emit(pid))
         if page.can_manage:
@@ -186,6 +188,8 @@ class ProcessingsPage(QWidget):
     saveGeojson = pyqtSignal(str)
     restart = pyqtSignal(str)
     rename = pyqtSignal(str)
+    move = pyqtSignal(str)                  # "Move to another project…": the processing's id
+    sortChanged = pyqtSignal(str)           # the key of the order chosen (core.sorting)
     duplicate = pyqtSignal(str)
     delete = pyqtSignal(str)
     openWeb = pyqtSignal(str)
@@ -257,6 +261,9 @@ class ProcessingsPage(QWidget):
         search_row = QHBoxLayout()
         search_row.setContentsMargins(16, 4, 16, 4)
         search_row.addWidget(self.search, 1)
+        self.sort_button = SortButton(PROCESSING_SORTS, DEFAULT_SORT, compact=True)
+        self.sort_button.changed.connect(guarded(lambda key: self.sortChanged.emit(key)))
+        search_row.addWidget(self.sort_button)
         refresh = tool("refresh", "Refresh")       # here, so the filter chips keep the full width
         refresh.clicked.connect(guarded(lambda *_: (self.set_refreshing(True), self.refreshRequested.emit())))
         search_row.addWidget(refresh)
@@ -433,7 +440,7 @@ class ProcessingsPage(QWidget):
                 self.empty_text.setText(empty_list_text("processings", "No processings in this project yet.",
                                                         self.loaded, self.loading, self.failed))
         elif partial:
-            self.empty_text.setText(f"Nothing matches this filter among the latest {len(self.items):,} of "
+            self.empty_text.setText(f"Nothing matches this filter among the {len(self.items):,} loaded of "
                                     f"{self.total:,} processings.")
         else:
             self.empty_text.setText("Nothing matches this filter.")

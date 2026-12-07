@@ -2968,6 +2968,221 @@ def check_processing_search(iface, content, controller, processings, state):
         reload()
 
 
+def check_sort_and_move_processings(iface, content, controller, processings, state):
+    """spec/002_B § Plugin behaviour: the list is newest first when QGIS starts, and the sort button asks Mapflow for
+    another order (a listing of its own: the full listing stays newest first for the Start tab and the notices).
+    "Move to another project…" in a processing's menu links it to a project the user picks (PUT /processings/{id}
+    with `projectId`); it leaves the open project's list. Everything the function changes is restored."""
+    import mapflow_next.controller as controller_module
+    from mapflow_next.core.models import Project as ProjectModel, Role
+    from mapflow_next.core.sorting import PROCESSING_SORTS
+    from mapflow_next.ui.move_dialog import MoveDialog
+    from mapflow_next.ui.processings_page import ProcessingCard
+    page, path = content.processings, "/projects/project-1/processings/v2/page"
+    saved_processings = [dict(p) for p in state.processings]
+    added = [fixtures.processing_json("sort-a", "OK", 100, name="Alpha survey"),
+             fixtures.processing_json("sort-z", "OK", 100, name="Zulu survey")]
+
+    def bodies():
+        return [r[2] for r in state.requests if r[0] == "POST" and r[1] == path]
+
+    def reload():
+        page.refresh_button.click()
+        wait_until(lambda: not page.refreshing, 5)
+
+    def choose(key):
+        page.sort_button.actions_by_key[key].trigger()
+        return wait_until(lambda: processings.sort.key == key and not processings._found.loading
+                          and not processings._full.loading, 5)
+
+    def shown():
+        return [c.processing.id for c in page.findChildren(ProcessingCard) if c.isVisibleTo(page)]
+
+    state.processings = state.processings + added
+    try:
+        reload()
+        check(bodies() and bodies()[-1].get("sortBy") == "CREATED" and bodies()[-1].get("sortOrder") == "DESC",
+              f"SORT: the processings are asked for newest first ({bodies()[-1] if bodies() else None})")
+        check(page.sort_button.key == "newest" and page.sort_button.toolTip() == "Sort: Newest first",
+              "SORT: the sort button says Newest first")
+        newest = [p.id for p in processings.items]
+        check(newest[:2] == ["sort-z", "sort-a"], f"SORT: the newest processing is on top ({newest[:3]})")
+
+        before = len(bodies())
+        check(choose("name"), "SORT: Name A–Z is chosen")
+        asked = bodies()[before:]
+        check(any(b.get("sortBy") == "NAME" and b.get("sortOrder") == "ASC" for b in asked),
+              f"SORT: Name A–Z asks Mapflow for the name order ({asked})")
+        check(processings.viewing and [p.name for p in processings.found] == sorted(
+            p.name for p in processings.found), "SORT: …and the page shows the processings by name")
+        check(wait_until(lambda: shown()[:1] == [processings.found[0].id], 3),
+              f"SORT: …the first card is the first by name ({shown()[:2]})")
+        check([p.id for p in processings.items] == newest,
+              "SORT: the full listing stays newest first (the Start tab reads it)")
+        check(choose("oldest") and processings.found and processings.found[-1].id == "sort-z",
+              "SORT: Oldest first lists the newest one last")
+        check(choose("newest") and not processings.viewing, "SORT: back to Newest first: the full listing is shown")
+
+        # Move: in the menu of a processing the user may manage
+        reload()
+        page.expand("sort-a")
+        card = next(c for c in page.findChildren(ProcessingCard) if c.processing.id == "sort-a")
+        texts = [a.text() for button in card.findChildren(QToolButton) if button.menu()
+                 for a in button.menu().actions()]
+        check("Move to another project…" in texts,
+              f"MOVE: the processing's menu has Move to another project… ({texts})")
+
+        # The dialog lists the other projects the user can run in, not the open one nor a read-only one
+        dialog = MoveDialog("Alpha survey", "project-1")
+        reader = ProjectModel(id="project-r", name="Read only", role=Role.readonly)
+        dialog.set_projects([ProjectModel(id="project-1", name="Downtown survey"),
+                             ProjectModel(id="project-2", name="Harbor"), reader], 3)
+        check([p.id for p in dialog.projects] == ["project-2"] and not dialog.move_button.isEnabled(),
+              "MOVE: the dialog offers the other projects the user can run in; Move waits for a choice")
+        dialog.list.setCurrentRow(0)
+        check(dialog.move_button.isEnabled() and dialog.chosen().id == "project-2", "MOVE: …a choice enables Move")
+        dialog.deleteLater()
+
+        class Fake:
+            made = []
+
+            def __init__(self, name, current, parent=None):
+                Fake.made.append((name, current))
+                self.search = type("Field", (), {"text": staticmethod(lambda: "")})()
+                self.queryChanged = type("Signal", (), {"connect": staticmethod(lambda slot: None)})()
+
+            def set_projects(self, projects, total):
+                Fake.listed = [p.id for p in projects]
+
+            def set_failed(self, message):
+                pass
+
+            def exec(self):
+                return 1
+
+            def chosen(self):
+                return ProjectModel(id="project-2", name="Harbor")
+
+        saved_dialog = controller_module.MoveDialog
+        controller_module.MoveDialog = Fake
+        try:
+            before = len(iface.bar.messages)
+            page.move.emit("sort-a")
+            check(wait_until(lambda: any(m[0] == "sort-a" for m in state.moves), 5), "MOVE: the move is sent")
+            body = next(m[1] for m in state.moves if m[0] == "sort-a")
+            check(body.get("projectId") == "project-2" and body.get("name") == "Alpha survey",
+                  f"MOVE: PUT /processings/{{id}} carries the chosen project and keeps the name ({body})")
+            check(Fake.made == [("Alpha survey", "project-1")], "MOVE: the dialog leaves out the open project")
+            check(wait_until(lambda: all(p.id != "sort-a" for p in processings.items), 5),
+                  "MOVE: the moved processing leaves the open project's list")
+            told = [text for _level, text in iface.bar.messages[before:]]
+            check(any("“Alpha survey” is moved to “Harbor”" in t for t in told), f"MOVE: the user is told ({told})")
+            state.moves.clear()
+            page.move.emit("no-such-processing")
+            check(not wait_until(lambda: state.moves, 0.5), "MOVE: nothing is sent for a processing that isn't held")
+        finally:
+            controller_module.MoveDialog = saved_dialog
+    finally:
+        processings.set_sort(PROCESSING_SORTS[0])
+        page.sort_button.set_current("newest")
+        state.processings = saved_processings
+        state.moves.clear()
+        processings._deleted.discard("sort-a")
+        reload()
+
+
+def check_sort_projects(iface, plugin, state):
+    """spec/002_A § Plugin behaviour: the Projects window lists the newest projects first, and its sort button asks
+    Mapflow for another order from the first page, with the name search that is on. The pinned ones follow the same
+    order. Everything the function changes is restored."""
+    controller = plugin.controller
+
+    def bodies():
+        return [r[2] for r in state.requests if r[0] == "POST" and r[1] == "/projects/page"]
+
+    controller.open_projects()
+    window = controller.projects_dialog
+    try:
+        check(wait_until(lambda: window.isVisible() and not window.loading and window.results, 5),
+              "SORT PROJECTS: the window shows its first page")
+        check(bodies()[-1].get("sortBy") == "CREATED" and bodies()[-1].get("sortOrder") == "DESC",
+              f"SORT PROJECTS: newest first by default ({bodies()[-1]})")
+        check(window.sort_button.text() == "Sort: Newest first", "SORT PROJECTS: the button says Newest first")
+        before = len(bodies())
+        window.sort_button.actions_by_key["name"].trigger()
+        check(wait_until(lambda: not window.loading and len(bodies()) > before, 5), "SORT PROJECTS: asked again")
+        body = bodies()[-1]
+        check(body.get("sortBy") == "NAME" and body.get("sortOrder") == "ASC" and body.get("offset") == 0,
+              f"SORT PROJECTS: Name A–Z asks for the first page by name ({body})")
+        names = [p.name.lower() for p in window.results]
+        check(names == sorted(names), f"SORT PROJECTS: …and the tiles follow it ({names[:4]})")
+        window.close()
+        controller.open_projects()
+        check(wait_until(lambda: not window.loading, 5) and bodies()[-1].get("sortBy") == "NAME"
+              and window.sort_button.key == "name", "SORT PROJECTS: the order holds while QGIS runs")
+    finally:
+        window.sort_button.actions_by_key["newest"].trigger()
+        wait_until(lambda: not window.loading, 5)
+        window.close()
+        check(controller.project_sort.key == "newest", "SORT PROJECTS: (restored to newest first)")
+
+
+def check_custom_models(iface, controller, state):
+    """The account's custom models (`kind: custom` in /user/status) are cards first in the gallery's "Custom models"
+    section, newest first, ready to use: choosing one sets that model, even when the project doesn't list it. Lab
+    and Mapflow's models are not among them. Everything the function changes is restored."""
+    session = controller.session
+    extra = [fixtures.CUSTOM_SOLAR, fixtures.LAB_POOLS, fixtures.CUSTOM_ROOFS]
+    status = dict(fixtures.STATUS, models=fixtures.STATUS["models"] + extra)
+
+    def refresh():
+        session._status_pending = False
+        session.refresh_status()
+
+    state.status = status
+    try:
+        refresh()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is not None, 5),
+              "CUSTOM: the account's custom models become scenarios")
+        custom = [s.id for s in controller.catalogue.in_category("custom")]
+        check(custom[:2] == ["model:wd-custom-roofs", "model:wd-custom-solar"]
+              and "model:wd-lab-pools" not in custom,
+              f"CUSTOM: first in Custom models, newest first, no Lab ({custom})")
+        controller.open_gallery()
+        gallery = controller.gallery
+        gallery.show_category("custom")
+        shown = [c.scenario.id for c in gallery.visible]
+        check(shown[:2] == custom[:2] and gallery.category_buttons["custom"].count == len(custom),
+              f"CUSTOM: the gallery's Custom models shows them, and counts them ({shown[:3]})")
+        gallery.open_scenario("model:wd-custom-solar")
+        check(gallery.primary.text() == "Use this scenario" and gallery.detail_title.text() == "Solar farms v2",
+              f"CUSTOM: a custom model's card is ready to use ({gallery.primary.text()}, "
+              f"{gallery.detail_title.text()})")
+        gallery.primary.click()
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-custom-solar",
+                         3), "CUSTOM: Use sets that model, though the project doesn't list it")
+        check(controller.preferred_zoom == 19,
+              f"CUSTOM: …at the model's recommended zoom ({controller.preferred_zoom})")
+        run = controller.content.run
+        items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
+        check(run.model_name.text() == "Model: [custom] Solar farms" or "[custom] Solar farms v2" in items
+              or controller.draft.model.name == "[custom] Solar farms",
+              f"CUSTOM: the run form holds the model ({run.model_name.text()}, {items})")
+        state.status = None
+        refresh()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),
+              "CUSTOM: a model no longer connected leaves the gallery")
+        check(gallery.category_buttons["custom"].count == len(controller.catalogue.in_category("custom")),
+              "CUSTOM: …and the count follows")
+    finally:
+        state.status = None
+        refresh()
+        wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5)
+        if controller.gallery is not None:
+            controller.gallery.close()
+        controller.custom_setup()
+
+
 def check_opened_card(iface, content, controller, processings, state):
     """spec/002_B § Plugin behaviour, spec/005 § Failed requests: the card that "Show" fetched by id is kept
     current: after Restart, Rename and a poll answer it shows the new status and name, and a second Restart is not
@@ -5751,6 +5966,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
         footer = next(b for b in content.footer.findChildren(QPushButton) if b.text().startswith("Mapflow Web"))
         opened["footer"] = opened_after(footer.click)
         opened["web"] = opened_after(lambda: content.processings.openWeb.emit(pid))
+        opened["storage"] = opened_after(content.imagery.storage_link.click)
 
         def press_links(dialog):
             for caption in ("Balance and billing", "API token", "Plugin guide"):
@@ -5769,13 +5985,15 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
               f"RU: Terms of use opens the terms on mapflow.ru ({opened['terms']})")
         check(opened["credits"] == ["https://app.mapflow.ru/account/balance"],
               f"RU: the credits button opens the billing page on app.mapflow.ru ({opened['credits']})")
+        check(opened["storage"] == ["https://app.mapflow.ru/my-data"],
+              f"RU: Storage on My imagery opens My data on app.mapflow.ru, not the billing ({opened['storage']})")
         check(opened["footer"] == ["https://app.mapflow.ru"],
               f"RU: the footer's Mapflow Web opens app.mapflow.ru ({opened['footer']})")
         check(len(opened["web"]) == 1 and opened["web"][0].startswith("https://app.mapflow.ru/projects/")
               and opened["web"][0].endswith(f"?processing={pid}"),
               f"RU: Open in Mapflow Web opens the processing on app.mapflow.ru ({opened['web']})")
         check(opened["settings"] == ["https://app.mapflow.ru/account/balance", "https://app.mapflow.ru/account/api",
-                                     "https://docs.mapflow.ru/api/qgis_mapflow.html"],
+                                     "https://docs.mapflow.ru/api/qgis_mapflow_next.html"],
               f"RU: Settings opens billing, the API token and the plugin guide on mapflow.ru ({opened['settings']})")
         check(opened["gallery"] == ["https://docs.mapflow.ru/userguides/pipelines.html"],
               f"RU: Model docs opens the guide on docs.mapflow.ru ({opened['gallery']})")
@@ -6568,9 +6786,11 @@ def main():
     check_review_link(content, controller, processings, links, state, started)
     check_restart(iface, content, controller, processings, state)
     check_processing_search(iface, content, controller, processings, state)
+    check_sort_and_move_processings(iface, content, controller, processings, state)
     check_opened_card(iface, content, controller, processings, state)
     check_answer_order(iface, content, controller, processings, state)
     check_planned_processings(iface, content, controller, processings, state, links)
+    check_custom_models(iface, controller, state)
 
     # Download the area (AOI)
     import mapflow_next.controller as controller_module
@@ -7955,7 +8175,7 @@ def main():
     check(empty is not None, "a status filter with no match among the loaded processings exists")
     chips[empty].click()                # the search sends its text to Mapflow: only a status chip filters here
     check(content.processings.more_button is None and content.processings.empty.isVisibleTo(content.processings)
-          and "latest 30 of 70" in content.processings.empty_text.text(),
+          and "30 loaded of 70" in content.processings.empty_text.text(),
           f"a filter that matches nothing offers no “Show more” and says what it looked through "
           f"({content.processings.empty_text.text()!r})")
     chips["all"].click()
@@ -8018,6 +8238,7 @@ def main():
 
     check_rename_project(iface, plugin, state)
     check_delete_project(iface, plugin, state)
+    check_sort_projects(iface, plugin, state)
     check_failed_requests(iface, plugin, state)
     check_upload_timeout(iface, plugin, state)
     check_network_timeout(iface, plugin, state)

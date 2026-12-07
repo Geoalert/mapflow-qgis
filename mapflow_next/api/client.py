@@ -12,6 +12,7 @@ from ..config import (IMAGE_DOWNLOAD_TIMEOUT_S, PROCESSINGS_PAGE_SIZE, PROJECTS_
                       SEARCH_PAGE_SIZE)
 from ..core.models import (CatalogImage, ImageDownload, Mosaic, MosaicImage, PlannedProcessing, Processing, Project,
                            StorageLimits, UserStatus, aois_geojson, planned_processings)
+from ..core.sorting import PROCESSING_SORTS, PROJECT_SORTS, SortOrder
 from .http import Http
 
 OnError = Optional[Callable]
@@ -47,9 +48,11 @@ class MapflowApi:
         self.http.abort_all()
 
     def projects_page(self, email: str, on_done: Callable[[List[Project], int], None], on_error: OnError = None,
-                      query: str = "", offset: int = 0, limit: int = PROJECTS_PAGE_SIZE) -> int:
-        """One page of projects, most recently updated first; `query` filters by name on the server."""
-        body = {"limit": limit, "offset": offset, "sortBy": "UPDATED", "sortOrder": "DESC"}
+                      query: str = "", offset: int = 0, limit: int = PROJECTS_PAGE_SIZE,
+                      sort: SortOrder = PROJECT_SORTS[0]) -> int:
+        """One page of projects in the `sort` order (newest first by default); `query` filters by name on the
+        server."""
+        body = {"limit": limit, "offset": offset, **sort.body}
         if query.strip():
             body["filter"] = query.strip()
         return self.http.post("projects/page", body, on_error=on_error,
@@ -98,9 +101,10 @@ class MapflowApi:
 
     def processings(self, project_id: str, on_done: Callable[[List[Processing], int], None],
                     on_error: OnError = None, limit: int = PROCESSINGS_PAGE_SIZE, offset: int = 0,
-                    terms: str = "") -> None:
-        """One page, newest first. `terms` is a name search on the server; empty is not sent."""
-        body = {"limit": limit, "offset": offset, "sortBy": "CREATED", "sortOrder": "DESC"}
+                    terms: str = "", sort: SortOrder = PROCESSING_SORTS[0]) -> None:
+        """One page in the `sort` order (newest first by default). `terms` is a name search on the server; empty
+        is not sent."""
+        body = {"limit": limit, "offset": offset, **sort.body}
         terms = terms.strip()
         if terms:
             body["terms"] = terms
@@ -133,6 +137,13 @@ class MapflowApi:
     def rename(self, processing: Processing, name: str, description: str, on_done: Callable,
                on_error: OnError = None) -> None:
         self.http.put(f"processings/{processing.id}/v2", {"name": name, "description": description},
+                      on_success=on_done, on_error=on_error)
+
+    def move(self, processing: Processing, project_id: str, on_done: Callable, on_error: OnError = None) -> None:
+        """Link a processing to another project of the user: PUT /processings/{id} with `projectId`. The name and
+        description go with it as they are, so a server that reads the body as the whole record keeps them."""
+        self.http.put(f"processings/{processing.id}",
+                      {"projectId": project_id, "name": processing.name, "description": processing.description},
                       on_success=on_done, on_error=on_error)
 
     def delete(self, processing_id: str, on_done: Callable, on_error: OnError = None) -> None:

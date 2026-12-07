@@ -481,8 +481,9 @@ class ImageryPage(QWidget):
         self.mosaics_title = ElidedLabel("", "label")
         self.storage_badge = Card(margins=(10, 4, 10, 7), spacing=3)
         self.storage_badge.setObjectName("mfStorageBadge")
-        self.storage_link = link("Storage", self.links.top_up)
-        self.storage_badge.setToolTip("Increase storage")
+        # My data in Mapflow Web: where the storage is used and freed
+        self.storage_link = link("Storage", lambda: self.my_data_url)
+        self.storage_badge.setToolTip("Your imagery storage in Mapflow Web")
         self.storage_link.setToolTip(self.storage_badge.toolTip())
         self.storage_amount = label("", "meta")
         self.storage_badge.add(hbox(self.storage_link, None, self.storage_amount))

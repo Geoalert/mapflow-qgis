@@ -39,8 +39,9 @@ class Scenario:
     option: str = ""
     image: Optional[str] = None
     icon: Optional[str] = None
-    custom: bool = False
+    custom: bool = False                # a model Mapflow trains on request: the card asks for access
     apply: Dict = field(default_factory=dict)
+    account: bool = False               # one of the account's own models (a custom model in /user/status)
 
     @classmethod
     def from_json(cls, data: dict) -> "Scenario":
@@ -63,6 +64,17 @@ class Scenario:
         """'my_imagery' or 'search' for scenarios that are about the imagery, not a model preset."""
         return self.apply.get("imagery")
 
+    @property
+    def sets_model(self) -> bool:
+        """Choosing it sets a model: by keywords (the catalogue's) or by id (an account model's card)."""
+        return bool(self.apply.get("model") or self.model_id)
+
+    @property
+    def model_id(self) -> Optional[str]:
+        """The exact model of an account scenario; the catalogue's scenarios find theirs by keywords."""
+        value = self.apply.get("model_id")
+        return str(value) if value else None
+
     def matches(self, query: str) -> bool:
         needle = normalize(query)
         return not needle or needle in normalize(f"{self.title} {self.short} {self.model_label}")
@@ -77,12 +89,57 @@ class Resolution:
     missing_options: List[str]
 
 
+ACCOUNT_PREFIX = "model:"
+CUSTOM_CATEGORY = "custom"
+_CUSTOM_MARK = re.compile(r"^\s*\[\s*custom\s*\]\s*", re.IGNORECASE)
+
+
+def model_title(model: Model) -> str:
+    """A model's name for people: its display name (or name) without the leading emoji and the "[custom]" tag
+    the API puts there. The section the card is in already says it is custom."""
+    text = (model.display_name or model.name or "").strip()
+    while text and not text[0].isalnum() and text[0] not in "[(":
+        text = text[1:].lstrip()
+    return _CUSTOM_MARK.sub("", text).strip() or model.name
+
+
+def account_scenario(model: Model) -> Scenario:
+    """A card for one of the account's custom models, in the "Custom models" section. Choosing it sets that
+    exact model (by id) and its recommended zoom; the options are the model's defaults."""
+    title = model_title(model)
+    zoom = model.recommended_zoom
+    price = f"{model.base_price:g} cr/km²" if model.base_price else ""
+    return Scenario(
+        id=f"{ACCOUNT_PREFIX}{model.id}", title=title, categories=[CUSTOM_CATEGORY], model_label=title,
+        short=model.description or "A model made for your account.", long=model.description or
+        "A model made for your account and connected to it in Mapflow.",
+        output="The layers of this model, styled in the Mapflow group.",
+        best=f"Imagery at zoom {zoom}." if zoom else "The imagery the model was trained on.",
+        price_short=f"{price} + imagery" if price else "Price in the run form",
+        best_short=f"zoom {zoom}" if zoom else "",
+        cost_main=f"{model.base_price:g} credits per km² + imagery" if model.base_price else "Shown in the run form",
+        cost_note="The run form shows the exact cost of your area before you start.",
+        icon="layers", apply={"model_id": model.id, **({"zoom": zoom} if zoom else {})}, account=True)
+
+
 class Catalogue:
     def __init__(self, categories: List[dict], scenarios: List[Scenario], image_dir: Path):
         self.categories = categories
         self.scenarios = scenarios
         self.image_dir = image_dir
         self._by_id = {s.id: s for s in scenarios}
+
+    def set_account_models(self, models: List[Model]) -> bool:
+        """The account's custom models, as cards first in the "Custom models" section (newest first, in the order
+        given). The cards of models no longer connected go. True when the cards changed."""
+        fresh = [account_scenario(m) for m in models if m.id]
+        held = [s for s in self.scenarios if s.account]
+        if [(s.id, s.title, s.short, s.price_short, s.best_short) for s in held] == \
+                [(s.id, s.title, s.short, s.price_short, s.best_short) for s in fresh]:
+            return False
+        self.scenarios = fresh + [s for s in self.scenarios if not s.account]
+        self._by_id = {s.id: s for s in self.scenarios}
+        return True
 
     @classmethod
     def load(cls, folder: Path) -> "Catalogue":
@@ -119,7 +176,10 @@ def match_model(models: List[Model], rule: Dict) -> Optional[Model]:
 
 def resolve(scenario: Scenario, models: List[Model]) -> Resolution:
     rule = scenario.apply.get("model")
-    model = match_model(models, rule) if rule else None
+    if scenario.model_id:
+        model = next((m for m in models if m.id == scenario.model_id), None)
+    else:
+        model = match_model(models, rule) if rule else None
     wanted = [normalize(k) for k in scenario.apply.get("options", [])]
     chosen, matched = [], set()
     if model:
@@ -137,6 +197,10 @@ def scenario_for_model(catalogue: Catalogue, model: Model, options: List[str]) -
     """The scenario that best describes a model + options (used when duplicating a processing)."""
     best: Tuple[int, Optional[Scenario]] = (-1, None)
     for scenario in catalogue.scenarios:
+        if scenario.model_id:
+            if scenario.model_id == model.id:
+                return scenario                 # the model's own card
+            continue
         rule = scenario.apply.get("model")
         if not rule or match_model([model], rule) is None:
             continue

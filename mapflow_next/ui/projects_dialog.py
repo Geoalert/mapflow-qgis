@@ -11,10 +11,11 @@ from qgis.PyQt.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLab
 from ..config import Links
 from ..core import formatting
 from ..core.models import Project, Role
+from ..core.sorting import DEFAULT_SORT, PROJECT_SORTS, arrange, find
 from . import icons
 from .theme import stylesheet, tokens
-from .widgets import (Callout, ElidedLabel, FocusRing, Pill, button, clear_layout, event_pos, label, link, menu_action,
-                      tool)
+from .widgets import (Callout, ElidedLabel, FocusRing, Pill, SortButton, button, clear_layout, event_pos, label, link,
+                      menu_action, tool)
 from ..core.guard import guarded
 
 GAP = 14
@@ -33,6 +34,14 @@ def _stat(icon_name: str, text: str, ink: str) -> QHBoxLayout:
     return row
 
 
+def hbox_of(field: QWidget, side: QWidget) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    row.addWidget(field, 1)
+    row.addWidget(side)
+    return row
+
+
 class ProjectTile(FocusRing, QFrame):
     """One project: name, description, numbers, sharing; pin and share buttons, and a ⋯ menu for its owner.
     Click to open."""
@@ -42,7 +51,8 @@ class ProjectTile(FocusRing, QFrame):
     renameRequested = pyqtSignal(str)
     deleteRequested = pyqtSignal(str)
 
-    def __init__(self, project: Project, current: bool, pinned: bool, parent: Optional[QWidget] = None):
+    def __init__(self, project: Project, current: bool, pinned: bool, parent: Optional[QWidget] = None,
+                 date: str = "updated"):
         super().__init__(parent)
         self.project = project
         self.setProperty("card", "tile")
@@ -106,8 +116,10 @@ class ProjectTile(FocusRing, QFrame):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(6)
-        updated = formatting.when(project.updated) if project.updated else ""
-        bottom.addWidget(label(f"Updated {updated}" if updated else "", "meta"), 1)
+        # The date the list runs by: when it was created, unless the list is in the order of the last update
+        stamp = project.created if date == "created" else project.updated
+        when = formatting.when(stamp) if stamp else ""
+        bottom.addWidget(label(f"{'Created' if date == 'created' else 'Updated'} {when}" if when else "", "meta"), 1)
         share = tool("share", "Share this project in Mapflow Web", "plain", 15)
         share.clicked.connect(guarded(lambda *_: self.shareRequested.emit(project.id)))
         self.share_button = share
@@ -144,8 +156,9 @@ class ProjectTile(FocusRing, QFrame):
 
 
 class ProjectsDialog(QDialog):
-    """Pinned projects first, then all projects (most recently updated first), searched on the server."""
+    """Pinned projects first, then all projects (newest first, or the order chosen), searched on the server."""
     queryChanged = pyqtSignal(str)
+    sortChanged = pyqtSignal(str)                    # the key of the order chosen (core.sorting)
     moreRequested = pyqtSignal()
     projectChosen = pyqtSignal(str)
     pinToggled = pyqtSignal(str, bool)
@@ -170,6 +183,7 @@ class ProjectsDialog(QDialog):
         self.loaded = False                          # a list answered: only then "No projects yet"
         self.failed_text = ""                        # why the last list did not load
         self.query = ""
+        self.sort_key = DEFAULT_SORT
         self.tiles: List[ProjectTile] = []
         self._columns = 0
 
@@ -203,7 +217,9 @@ class ProjectsDialog(QDialog):
         self._debounce.setInterval(300)
         self._debounce.timeout.connect(guarded(lambda: self.queryChanged.emit(self.search.text().strip())))
         self.search.textChanged.connect(guarded(lambda *_: self._debounce.start()))
-        outer.addWidget(self.search)
+        self.sort_button = SortButton(PROJECT_SORTS, DEFAULT_SORT)
+        self.sort_button.changed.connect(guarded(self._sort_chosen))
+        outer.addLayout(hbox_of(self.search, self.sort_button))
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -228,6 +244,15 @@ class ProjectsDialog(QDialog):
         foot.addWidget(close)
         outer.addLayout(foot)
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
+
+    def _sort_chosen(self, key: str) -> None:
+        self.sort_key = key
+        self.sortChanged.emit(key)
+
+    def set_sort(self, key: str) -> None:
+        """Show an order as chosen (the controller keeps it while QGIS runs), without asking for the list."""
+        self.sort_key = key
+        self.sort_button.set_current(key)
 
     # ---------- data in ----------
 
@@ -297,7 +322,8 @@ class ProjectsDialog(QDialog):
         for column in range(columns):
             grid.setColumnStretch(column, 1)
         for index, project in enumerate(projects):
-            tile = ProjectTile(project, project.id == self.current_id, project.id in self.pinned_ids)
+            tile = ProjectTile(project, project.id == self.current_id, project.id in self.pinned_ids,
+                               date="updated" if find(PROJECT_SORTS, self.sort_key).sort_by == "UPDATED" else "created")
             tile.clicked.connect(self.projectChosen.emit)
             tile.pinToggled.connect(self.pinToggled.emit)
             tile.shareRequested.connect(self.shareRequested.emit)
@@ -320,6 +346,9 @@ class ProjectsDialog(QDialog):
         needle = self.search.text().strip().lower()
         pinned = [self.pinned[i] for i in self.pinned_ids if i in self.pinned
                   and (not needle or needle in self.pinned[i].name.lower())]
+        # Pinned ones are all here, not paged: they take the order the server gives the rest
+        pinned = arrange(pinned, find(PROJECT_SORTS, self.sort_key), lambda p: p.created, lambda p: p.updated,
+                         lambda p: p.name)
         rest = [p for p in self.results if p.id not in self.pinned_ids]
         if pinned:
             self._section("Pinned", pinned)

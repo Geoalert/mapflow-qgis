@@ -100,6 +100,12 @@ class Model:
     description: str = ""
     base_price: float = 0.0
     blocks: List[Block] = field(default_factory=list)
+    # In /user/status: "default" (Mapflow's), "custom" (made for and connected to this account) or "lab". Empty
+    # where the answer doesn't say, as in a project's workflowDefs.
+    kind: str = ""
+    display_name: str = ""
+    created: Optional[datetime] = None
+    recommended_zoom: Optional[int] = None      # requirements › sources › xyz › recommended, when Mapflow sets it
 
     @classmethod
     def from_api(cls, data: dict) -> "Model":
@@ -111,7 +117,16 @@ class Model:
         else:
             base = sum(b.price for b in blocks if not b.optional)
         return cls(id=str(data.get("id", "")), name=data.get("name", ""),
-                   description=data.get("description") or "", base_price=base, blocks=blocks)
+                   description=data.get("description") or "", base_price=base, blocks=blocks,
+                   kind=str(data.get("kind") or "").strip().lower(),
+                   display_name=str(data.get("displayName") or "").strip(),
+                   created=parse_datetime(data.get("created")),
+                   recommended_zoom=_recommended_zoom(data.get("requirements")))
+
+    @property
+    def is_custom(self) -> bool:
+        """Made for this account and connected to it (`kind: custom` in /user/status)."""
+        return self.kind == "custom"
 
     @property
     def options(self) -> List[Block]:
@@ -132,6 +147,19 @@ class Model:
         while text and not text[0].isalnum() and text[0] not in "[(":
             text = text[1:].lstrip()
         return text or self.name
+
+
+def _recommended_zoom(requirements: Any) -> Optional[int]:
+    """The zoom Mapflow recommends for tile sources: the lowest of the recommended range of XYZ (TMS and
+    quadkey carry the same range)."""
+    sources = requirements.get("sources") if isinstance(requirements, dict) else None
+    for name in ("xyz", "tms", "quadkey"):
+        source = sources.get(name) if isinstance(sources, dict) else None
+        recommended = source.get("recommended") if isinstance(source, dict) else None
+        zoom = recommended.get("min_zoom", recommended.get("max_zoom")) if isinstance(recommended, dict) else None
+        if isinstance(zoom, (int, float)) and not isinstance(zoom, bool):
+            return int(zoom)
+    return None
 
 
 # ---------- imagery sources ----------
@@ -199,6 +227,8 @@ class UserStatus:
     # Model id and name → its options' descriptions (block name → text), the options' hover texts. From here:
     # the project's models (workflowDefs) come with these descriptions empty
     option_descriptions: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # Every model the account can run, as /user/status lists them (with their `kind`)
+    models: List[Model] = field(default_factory=list)
 
     @classmethod
     def from_api(cls, data: dict) -> "UserStatus":
@@ -218,9 +248,12 @@ class UserStatus:
                 if key:
                     min_areas[str(key).lower()] = minimum
         descriptions: Dict[str, Dict[str, str]] = {}
+        models: List[Model] = []
         for model in data.get("models") or []:
             if not isinstance(model, dict):
                 continue
+            if model.get("id") and not any(m.id == str(model["id"]) for m in models):
+                models.append(Model.from_api(model))
             texts = {str(b["name"]): (b.get("description") or "").strip() for b in model.get("blocks") or []
                      if isinstance(b, dict) and b.get("name")}
             for key in (model.get("id"), model.get("name")):
@@ -233,7 +266,13 @@ class UserStatus:
                    search_providers=search,
                    review_enabled=bool(data.get("reviewWorkflowEnabled")),
                    max_aois=int(_num(data.get("maxAoisPerProcessing"), 10)) or 10,
-                   min_areas=min_areas, option_descriptions=descriptions)
+                   min_areas=min_areas, option_descriptions=descriptions, models=models)
+
+    @property
+    def custom_models(self) -> List["Model"]:
+        """The models made for this account (`kind: custom`), newest first."""
+        custom = [m for m in self.models if m.is_custom]
+        return sorted(custom, key=lambda m: m.created.timestamp() if m.created else 0.0, reverse=True)
 
     def can_search(self, provider: Optional[str]) -> bool:
         """Whether the plan includes a catalog provider (searchDataProviders, by name or display name).

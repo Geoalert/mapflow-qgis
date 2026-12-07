@@ -96,7 +96,7 @@ class Links:
         return cls(web=web, my_data=f"{web}{MY_DATA_PATH}", top_up=f"{web}/account/balance",
                    ai_agent=f"{web}/#home-top", api_token=f"{web}/account/api", sign_up=web,
                    projects=f"{web}/en/projects", team=f"{web}/en/team", pricing=f"https://{domain}/pricing",
-                   docs=f"https://docs.{domain}/api/qgis_mapflow.html",
+                   docs=f"https://docs.{domain}/api/qgis_mapflow_next.html",
                    terms=f"https://{domain}/terms-of-use-en.pdf",
                    models_docs=f"https://docs.{domain}/userguides/pipelines.html",
                    custom_models=f"https://{domain}/custom-models")

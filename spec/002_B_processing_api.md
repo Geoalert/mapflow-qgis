@@ -20,6 +20,11 @@ One processing.
 ### `PUT /processings/{id}/v2`
 Update processing name/description.
 
+### `PUT /processings/{id}`
+Link a processing to another project of the user. Body: `projectId`, and the processing's `name` and
+`description` as they are (the endpoint updates those fields too; sending them keeps them whatever the server
+does with absent fields). There is no `v2` variant of this field.
+
 ### `POST /processings/{id}/restart/v2`
 Restart the failed and cancelled AOIs of a processing. The backend accepts it for a processing that is
 failed, cancelled, in progress or awaiting, from any user who may run a processing in the project.
@@ -41,7 +46,12 @@ The processing's area. "Run again" and "Download the area" read it.
 
 ## Plugin behaviour
 
-- The list is asked for **30 at a time, newest first**, with "Show more". There is no other sort order.
+- The list is asked for **30 at a time, newest first**, with "Show more". A Sort button offers Newest first,
+  Oldest first and Name A–Z (`sortBy` / `sortOrder` of the page request). Newest first is the full listing
+  itself. Any other order is a listing of its own, like a search, with its own pages: the full listing stays
+  loaded and newest first, because the Start tab, the notices and the merge of a refreshed page read it so.
+  With a search on, the matches come in the order chosen. The order holds while QGIS runs, across projects,
+  and is not stored (`003_local_storage.md`).
 - It is polled **every 6 seconds while a processing on the loaded pages is not final**, and again 6
   seconds after a refresh that failed for a transient reason (`005_interactions.md` § Failed requests).
   Not otherwise.
@@ -54,6 +64,11 @@ The processing's area. "Run again" and "Download the area" read it.
 - "Show" in a notice opens the processing's card. If the processing is not on the loaded pages, the
   plugin fetches it by id (`GET /processings/{id}/v2`).
 - **Restart** is offered for a failed or a cancelled processing, to every role that may run one.
+- **Move to another project…** is offered to the roles that may rename and delete a processing (maintainer,
+  owner). The dialog lists the user's other projects in which they may run processings (`POST /projects/page`,
+  searched by name), never the open one. Once Mapflow has moved it (`PUT /processings/{id}`), the processing
+  leaves the open project's lists at once, as a deleted one does, and the message bar offers to open the project
+  it went to. Its layers on the map stay.
 
 ## AOI area measurement
 

@@ -364,7 +364,7 @@ def test_every_address_of_each_environment_carries_the_domain(env, domain):
     assert links.projects == f"https://app.{domain}/en/projects"
     assert links.team == f"https://app.{domain}/en/team"
     assert links.pricing == f"https://{domain}/pricing"
-    assert links.docs == f"https://docs.{domain}/api/qgis_mapflow.html"
+    assert links.docs == f"https://docs.{domain}/api/qgis_mapflow_next.html"
     assert links.terms == f"https://{domain}/terms-of-use-en.pdf"
     assert links.models_docs == f"https://docs.{domain}/userguides/pipelines.html"
     assert links.custom_models == f"https://{domain}/custom-models"
@@ -379,7 +379,7 @@ def test_the_default_links_are_the_addresses_the_plugin_always_had():
         "https://app.mapflow.ai/account/api", "https://app.mapflow.ai", "https://app.mapflow.ai/en/projects",
         "https://app.mapflow.ai/en/team")
     assert (links.docs, links.terms, links.models_docs, links.custom_models) == (
-        "https://docs.mapflow.ai/api/qgis_mapflow.html", "https://mapflow.ai/terms-of-use-en.pdf",
+        "https://docs.mapflow.ai/api/qgis_mapflow_next.html", "https://mapflow.ai/terms-of-use-en.pdf",
         "https://docs.mapflow.ai/userguides/pipelines.html", "https://mapflow.ai/custom-models")
     assert Config("production", "s").signed_in_url == "https://app.mapflow.ai"
     assert Config("production", "s").links == links
@@ -2751,3 +2751,100 @@ def test_search_area_text_reads_the_too_large_refusal():
         "The area is too large to search here: 1.50 km², the limit is 1.00 km².")
     for other in ("", "Invalid value for: body", "Bad gateway"):
         assert search_area_text(other) is None
+
+
+# ---------- sort orders (spec/002_A, spec/002_B § Plugin behaviour) ----------
+
+def test_both_lists_are_newest_first_by_default_and_each_order_is_a_request_body():
+    from mapflow_next.core.sorting import DEFAULT_SORT, PROCESSING_SORTS, PROJECT_SORTS, find
+    for orders in (PROJECT_SORTS, PROCESSING_SORTS):
+        assert orders[0].key == DEFAULT_SORT
+        assert orders[0].body == {"sortBy": "CREATED", "sortOrder": "DESC"}
+        assert find(orders, None) is orders[0] and find(orders, "no such order") is orders[0]
+        assert len({o.key for o in orders}) == len(orders)
+    assert find(PROJECT_SORTS, "updated").body == {"sortBy": "UPDATED", "sortOrder": "DESC"}
+    assert find(PROJECT_SORTS, "name").body == {"sortBy": "NAME", "sortOrder": "ASC"}
+    assert find(PROCESSING_SORTS, "oldest").body == {"sortBy": "CREATED", "sortOrder": "ASC"}
+
+
+def test_pinned_projects_take_the_order_of_the_list():
+    from datetime import datetime, timezone
+    from mapflow_next.core.sorting import PROJECT_SORTS, arrange, find
+
+    def at(day):
+        return datetime(2026, 11, day, tzinfo=timezone.utc)
+    rows = [("b", at(2), at(9)), ("A", at(5), None), ("c", None, at(1)), ("d", at(1), at(3))]
+
+    def order(key):
+        return [r[0] for r in arrange(rows, find(PROJECT_SORTS, key), lambda r: r[1], lambda r: r[2],
+                                      lambda r: r[0])]
+    assert order("newest") == ["A", "b", "d", "c"]          # no date: last, either way
+    assert order("oldest") == ["d", "b", "A", "c"]
+    assert order("updated") == ["b", "d", "c", "A"]
+    assert order("name") == ["A", "b", "c", "d"]
+
+
+def test_a_refreshed_page_keeps_the_rows_below_it_in_any_order():
+    from mapflow_next.services.processings import _merge
+    shown = [Processing.from_api(processing_json(f"p{n}", "OK", 100, name=f"P{n}")) for n in range(5)]
+    fresh = [Processing.from_api(processing_json(f"p{n}", "OK", 100, name=f"P{n}")) for n in (0, 2)]
+    # Not newest first: the rows past the page's length stay, whatever their dates
+    assert [p.id for p in _merge(fresh, shown, complete=False, newest_first=False)] == ["p0", "p2", "p3", "p4"]
+    assert [p.id for p in _merge(fresh, shown, complete=True, newest_first=False)] == ["p0", "p2"]
+
+
+# ---------- custom models of the account (kind: custom in /user/status) ----------
+
+def test_the_status_lists_the_account_models_with_their_kind():
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR, LAB_POOLS
+    extra = [CUSTOM_SOLAR, LAB_POOLS, CUSTOM_ROOFS, CUSTOM_SOLAR]
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + extra))
+    assert [m.id for m in status.models] == ["wd-buildings", "wd-forest", "wd-roads", "wd-custom-solar",
+                                             "wd-lab-pools", "wd-custom-roofs"]       # each once
+    assert [m.kind for m in status.models] == ["", "", "", "custom", "lab", "custom"]
+    # Custom only (not Lab, not Mapflow's), newest first
+    assert [m.id for m in status.custom_models] == ["wd-custom-roofs", "wd-custom-solar"]
+    solar = status.custom_models[1]
+    assert (solar.display_name, solar.recommended_zoom, solar.base_price) == ("[custom] Solar farms v2", 19, 12)
+    assert status.custom_models[0].recommended_zoom is None
+    assert UserStatus.from_api(STATUS).custom_models == []
+    # Each poll compares the answer with the one before: the same answer is the same status
+    assert UserStatus.from_api(dict(STATUS, models=[CUSTOM_SOLAR])) == UserStatus.from_api(
+        dict(STATUS, models=[CUSTOM_SOLAR]))
+
+
+def test_each_custom_model_is_a_card_in_the_custom_section_and_sets_its_own_model():
+    from mapflow_next.core.scenarios import account_scenario, model_title
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR
+    solar, roofs = Model.from_api(CUSTOM_SOLAR), Model.from_api(CUSTOM_ROOFS)
+    assert model_title(solar) == "Solar farms v2" and model_title(roofs) == "Roofs Haifa"
+    card = account_scenario(solar)
+    assert card.id == "model:wd-custom-solar" and card.categories == ["custom"] and card.account
+    assert not card.custom                      # usable at once: no "On request"
+    assert card.sets_model and card.zoom == 19 and card.best_short == "zoom 19"
+    assert card.price_short == "12 cr/km² + imagery" and card.short == "Solar farm outlines for the client's region"
+    assert account_scenario(roofs).price_short == "Price in the run form"
+    assert account_scenario(roofs).zoom is None
+    # Resolved by id, never by keywords: a project model with a similar name is not it
+    lookalike = Model(id="wd-other", name="Solar farms v2")
+    assert resolve(card, [lookalike]).model is None
+    assert resolve(card, [lookalike, solar]).model is solar
+
+
+def test_the_catalogue_puts_the_account_models_first_in_custom_and_takes_them_away():
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR
+    catalogue = Catalogue.load(RESOURCES / "scenarios")
+    static_custom = [s.id for s in catalogue.in_category("custom")]
+    popular = [s.id for s in catalogue.popular(4)]
+    models = [Model.from_api(CUSTOM_ROOFS), Model.from_api(CUSTOM_SOLAR)]
+    assert catalogue.set_account_models(models) is True
+    assert catalogue.set_account_models(models) is False            # the same models: nothing to redraw
+    assert [s.id for s in catalogue.in_category("custom")] == ["model:wd-custom-roofs", "model:wd-custom-solar",
+                                                               *static_custom]
+    assert catalogue.get("model:wd-custom-solar").title == "Solar farms v2"
+    assert [s.id for s in catalogue.popular(4)] == popular            # never among the popular ones
+    assert "model:wd-custom-solar" in [s.id for s in catalogue.search("solar farms")]
+    assert scenario_for_model(catalogue, models[1], []).id == "model:wd-custom-solar"
+    assert catalogue.set_account_models([]) is True
+    assert [s.id for s in catalogue.in_category("custom")] == static_custom
+    assert catalogue.get("model:wd-custom-solar") is None

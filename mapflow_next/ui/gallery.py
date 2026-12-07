@@ -135,6 +135,8 @@ class ScenarioCard(FocusRing, QAbstractButton):
         chips = [(plain(self.scenario.model_label), "plain")]
         if self.scenario.custom:
             chips.append(("On request", "warn"))
+        elif self.scenario.account:
+            chips = [("Your model", "plain")]          # the title is the model's name: no need to say it twice
         for text, kind in chips:
             icon_w = 16 if (kind == "plain" and self.scenario.icon) else 0
             width = QFontMetrics(font).horizontalAdvance(text) + 18 + icon_w
@@ -289,14 +291,50 @@ class GalleryDialog(QDialog):
         self.scroll.viewport().installEventFilter(self)
         layout.addWidget(self.scroll, 1)
         self.cards = {}
+        self.card_host = host
         for scenario in self.catalogue.scenarios:
-            card = ScenarioCard(scenario, self.pictures[scenario.id], host)
-            card.clicked.connect(guarded(lambda _=False, sid=scenario.id: self.open_scenario(sid)))
-            card.hide()
-            self.cards[scenario.id] = card
+            self._make_card(scenario)
         self.visible: List[ScenarioCard] = []
         self._layout_key = None
         return page
+
+    def _make_card(self, scenario: Scenario) -> ScenarioCard:
+        card = ScenarioCard(scenario, self.pictures[scenario.id], self.card_host)
+        card.clicked.connect(guarded(lambda _=False, sid=scenario.id: self.open_scenario(sid)))
+        card.hide()
+        self.cards[scenario.id] = card
+        return card
+
+    def reload(self) -> None:
+        """The catalogue changed (the account's custom models came, or went with a sign-out): cards are added
+        and removed, the counts follow, and the section on screen is shown again."""
+        for scenario_id in [i for i in self.cards if self.catalogue.get(i) is None]:
+            card = self.cards.pop(scenario_id)
+            self.grid.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+            self.pictures.pop(scenario_id, None)
+        for scenario in self.catalogue.scenarios:
+            if scenario.id not in self.pictures:
+                self.pictures[scenario.id] = scenario_pixmap(self.catalogue, scenario, 320, 200)
+            if scenario.id in self.cards:
+                self.cards[scenario.id].scenario = scenario
+                self.cards[scenario.id].update()
+            else:
+                self._make_card(scenario)
+        for category in self.catalogue.categories:
+            item = self.category_buttons[category["id"]]
+            item.count = len(self.catalogue.in_category(category["id"]))
+            item.setAccessibleName(f"{category['label']}, {item.count} scenarios")
+            item.update()
+        if self.current is not None and self.catalogue.get(self.current.id) is None:
+            self.current = None
+            self.stack.setCurrentIndex(0)
+        if self.stack.currentIndex() == 0:
+            if self.search.text().strip():
+                self._on_search(self.search.text())
+            else:
+                self.show_category(self.category)
 
     @guarded(default=False)
     def eventFilter(self, watched, event) -> bool:
@@ -389,7 +427,8 @@ class GalleryDialog(QDialog):
         self.detail_image.setMinimumWidth(260)
         self.detail_image.installEventFilter(self)
         left.addWidget(self.detail_image)
-        left.addWidget(label("Example result from the Mapflow model docs.", "meta"))
+        self.image_caption = label("Example result from the Mapflow model docs.", "meta")
+        left.addWidget(self.image_caption)
         cost = Card(margins=(16, 14, 16, 16), spacing=4)
         cost.add(label("Cost", "label"))
         self.cost_main = label("", "big", wrap=True)
@@ -417,7 +456,8 @@ class GalleryDialog(QDialog):
         facts.setColumnStretch(0, 1)
         facts.setColumnStretch(1, 1)
         right.addLayout(facts)
-        right.addWidget(label("Usage examples", "label"))
+        self.uses_title = label("Usage examples", "label")
+        right.addWidget(self.uses_title)
         self.uses = label("", "body", wrap=True)
         self.uses.setTextFormat(Qt.TextFormat.RichText)
         right.addWidget(self.uses)
@@ -455,7 +495,10 @@ class GalleryDialog(QDialog):
             chips.append(f"+ {scenario.option}")
         if scenario.custom:
             chips.append("On request")
+        if scenario.account:
+            chips = ["Your model", "Connected to your account"]
         self.chips.setText("   ·   ".join(chips))
+        self.image_caption.setVisible(not scenario.account)        # no example picture: a placeholder
         self.detail_title.setText(scenario.title)
         self.detail_long.setText(scenario.long)
         self.output.setText(scenario.output)
@@ -463,6 +506,8 @@ class GalleryDialog(QDialog):
         check = tokens()["check"]
         self.uses.setText("<br>".join(f"<span style='color:{check}; font-weight:700'>✓</span>&nbsp;&nbsp;{u}"
                                       for u in scenario.uses))
+        self.uses_title.setVisible(bool(scenario.uses))
+        self.uses.setVisible(bool(scenario.uses))
         self.tip.set("info", f"<b>Tip.</b> {scenario.tip}" if scenario.tip else "")
         self.cost_main.setText(scenario.cost_main)
         self.cost_note.setText(scenario.cost_note)

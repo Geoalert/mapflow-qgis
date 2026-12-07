@@ -23,6 +23,7 @@ from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
 from .core.models import BillingType, CatalogImage, Processing, SourceInfo, StorageLimits, UserStatus
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
+from .core.sorting import PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
 from .qgis_bridge import message_bar
 from .qgis_bridge.draw_tool import PolygonDrawTool
@@ -38,6 +39,7 @@ from .ui.gallery import GalleryDialog
 from .ui import imagery_page as imagery_tabs
 from .ui.collection_dialog import CollectionDialog
 from .ui.mosaic_picker import MosaicPicker, image_count_text
+from .ui.move_dialog import MoveDialog
 from .ui.projects_dialog import ProjectsDialog
 from .ui.feedback_dialog import FeedbackDialog
 from .ui.rename_dialog import RenameDialog
@@ -83,6 +85,9 @@ class Controller(QObject):
         self.uploading: Optional[int] = None         # upload progress in %, None when nothing uploads
         self.mosaic_picker: Optional[MosaicPicker] = None
         self._projects_request = 0
+        # The order of the Projects window: newest first when QGIS starts (spec/003 keeps no list order)
+        self.project_sort = PROJECT_SORTS[0]
+        self._move_request = 0
         self._stopped = False                            # set by `stop`: no entry point opens a window again
         self._area_counter = 0
         self._footprints: Dict[tuple, object] = {}       # My imagery and catalog footprints (QgsGeometry), by source
@@ -168,6 +173,8 @@ class Controller(QObject):
         page.saveGeojson.connect(self.save_geojson)
         page.restart.connect(self.restart)
         page.rename.connect(self.rename)
+        page.move.connect(self.move_processing)
+        page.sortChanged.connect(guarded(lambda key: p.set_sort(find_sort(PROCESSING_SORTS, key))))
         page.duplicate.connect(self.duplicate)
         page.delete.connect(self.delete)
         page.openWeb.connect(self.open_in_web)
@@ -333,6 +340,9 @@ class Controller(QObject):
             self.imagery.reset_busy()
             self._show_storage_limits()
             self.imagery.forget_mosaics()
+            # The next account has its own custom models: the cards of this one leave the gallery
+            if self.catalogue.set_account_models([]) and self.gallery is not None:
+                self.gallery.reload()
             self._choose_uploaded = self._use_pending = None
             self._extent_pending = False
             self._restoring += 1
@@ -384,6 +394,7 @@ class Controller(QObject):
             provider = next((p for p in status.data_providers if p.name == self.draft.imagery.provider.name), None)
             if provider:
                 self.draft.imagery = ImageryChoice.from_provider(provider, self.draft.imagery.zoom)
+        self._account_models_changed(status)
         self.refresh_run()
 
     @guarded
@@ -393,12 +404,12 @@ class Controller(QObject):
         self.processings.set_project(project)
         if changed:
             self.content.processings.clear_search()         # the new project starts with the full list
-        if self.draft.model and not project.model(self.draft.model.id):
+        if self.draft.model and not self._model(project, self.draft.model.id):
             self.draft.model, self.draft.options = None, set()
         if self.draft.scenario_id and not self.draft.model:
             scenario = self.catalogue.get(self.draft.scenario_id)
             if scenario:
-                resolution = resolve(scenario, project.models)
+                resolution = resolve(scenario, self._models(project))
                 self.draft.model, self.draft.options = resolution.model, set(resolution.options)
         self.content.processings.can_manage = project.role.can_manage
         self.content.processings.can_run = project.role.can_run
@@ -431,6 +442,7 @@ class Controller(QObject):
             dialog = ProjectsDialog(self.session.config.links, self.iface.mainWindow())
             dialog.queryChanged.connect(self._query_projects)
             dialog.moreRequested.connect(self._more_projects)
+            dialog.sortChanged.connect(self._sort_projects)
             dialog.projectChosen.connect(self._choose_project)
             dialog.pinToggled.connect(self._pin_project)
             dialog.shareRequested.connect(self._share_project)
@@ -443,6 +455,7 @@ class Controller(QObject):
         dialog.search.clear()
         dialog.search.blockSignals(False)
         dialog.query = ""
+        dialog.set_sort(self.project_sort.key)
         dialog.set_state(self.session.project.id if self.session.project else None, self.pinned_projects())
         self._query_projects("")
         told = []                       # the pins and the starred list fail together: one line
@@ -510,7 +523,16 @@ class Controller(QObject):
             self.notify(f"Projects didn't load: {error.message}", Qgis.MessageLevel.Warning)
 
         self._projects_request = self.api.projects_page(self.session.email, done, failed, query=query, offset=offset,
-                                                        limit=PROJECTS_WINDOW_PAGE)
+                                                        limit=PROJECTS_WINDOW_PAGE, sort=self.project_sort)
+
+    @guarded
+    def _sort_projects(self, key: str) -> None:
+        """Another order: the list is asked again from its first page, with the name search that is on."""
+        self.project_sort = find_sort(PROJECT_SORTS, key)
+        dialog = self.projects_dialog
+        if dialog is not None:
+            dialog.set_sort(self.project_sort.key)
+            self._query_projects(dialog.query)
 
     @guarded
     def _more_projects(self) -> None:
@@ -670,6 +692,23 @@ class Controller(QObject):
 
     # ---------- scenarios ----------
 
+    def _models(self, project) -> list:
+        """The models the run form offers: the project's, then the account's custom models (`kind: custom` in
+        /user/status) that the project doesn't list. Mapflow connects those to the account, not to one project."""
+        models = list(project.models) if project else []
+        status = self.session.status
+        known = {m.id for m in models}
+        models += [m for m in (status.custom_models if status else []) if m.id not in known]
+        return models
+
+    def _model(self, project, model_id: str):
+        return next((m for m in self._models(project) if m.id == model_id), None)
+
+    def _account_models_changed(self, status: UserStatus) -> None:
+        """The custom models of the account are cards in the gallery's "Custom models" section."""
+        if self.catalogue.set_account_models(status.custom_models) and self.gallery is not None:
+            self.gallery.reload()
+
     @guarded
     def apply_scenario(self, scenario_id: str) -> None:
         scenario = self.catalogue.get(scenario_id)
@@ -685,8 +724,8 @@ class Controller(QObject):
         self.draft.scenario_id = scenario.id
         self.draft.name, self.draft.name_edited, self.draft.description = "", False, ""   # a fresh name
         project = self.session.project
-        resolution = resolve(scenario, project.models if project else [])
-        if scenario.apply.get("model"):
+        resolution = resolve(scenario, self._models(project))
+        if scenario.sets_model:
             self.draft.model, self.draft.options = resolution.model, set(resolution.options)
             if resolution.model is None and project:
                 self.notify(f"This project has no “{plain(scenario.model_label)}” model. Pick another model "
@@ -763,8 +802,7 @@ class Controller(QObject):
 
     @guarded
     def on_model(self, model_id: str) -> None:
-        project = self.session.project
-        model = project.model(model_id) if project else None
+        model = self._model(self.session.project, model_id)
         if model is None:
             return
         self.draft.model = model
@@ -1341,13 +1379,13 @@ class Controller(QObject):
         if not keep_name:
             run.set_name(self.draft.effective_name(), self.draft.description)
         credits_billing = bool(status and status.billing is BillingType.credits)
-        models = project.models if project else []
+        models = self._models(project)
         # A scenario's model is the scenario: the list is there only when no scenario set one
-        choosable = scenario is None or self.draft.model is None or not scenario.apply.get("model")
+        choosable = scenario is None or self.draft.model is None or not scenario.sets_model
         run.set_models(models, self.draft.model.id if self.draft.model else None, choosable)
         base = formatting.per_km2(self.draft.model.base_price) if (self.draft.model and credits_billing) else ""
         note = ""
-        if scenario and not self.draft.model and scenario.apply.get("model"):
+        if scenario and not self.draft.model and scenario.sets_model:
             note = f"This project has no “{plain(scenario.model_label)}” model. Pick another one."
         model = self.draft.model
         descriptions = status.option_descriptions if status else {}
@@ -1633,7 +1671,7 @@ class Controller(QObject):
         project = self.session.project
         in_map = self.results.in_map()
         p = self.processings
-        searching = bool(p.terms)
+        searching = p.viewing                       # a search, or another order than newest first
         known = [*p.items, *p.found, *([p.opened] if p.opened else [])]
         busy = {x.id for x in known if self.results.is_busy(x.id)}
         self.content.processings.mosaic_names = self.imagery.mosaic_names()
@@ -1647,7 +1685,7 @@ class Controller(QObject):
                                            loading=shown[2], total=shown[1], loading_more=shown[3],
                                            loaded=shown[4], failed=shown[5],
                                            can_run=project.role.can_run if project else False,
-                                           terms=p.terms, opened=None if searching else p.opened, planned=p.planned)
+                                           terms=p.terms, opened=None if p.terms else p.opened, planned=p.planned)
         self.content.start.set_recent(project.name if project else "", p.items, in_map)
 
     @guarded
@@ -1722,6 +1760,49 @@ class Controller(QObject):
             name, description = dialog.values()
             if name and (name, description) != (processing.name, processing.description or ""):
                 self.processings.rename(processing, name, description)
+
+    @guarded
+    def move_processing(self, processing_id: str) -> None:
+        """“Move to another project…”: the user picks one of their projects, and PUT /processings/{id} links the
+        processing to it. It leaves the open project's list once Mapflow has moved it; its layers stay on the map."""
+        processing = self.processings.get(processing_id)
+        project = self.session.project
+        if not processing or not project or not project.role.can_manage:
+            return
+        dialog = MoveDialog(processing.name, project.id, self.iface.mainWindow())
+
+        def load(query: str) -> None:
+            if self._move_request:
+                self.api.abort(self._move_request)
+
+            def done(projects, total) -> None:
+                self._move_request = 0
+                if dialog.search.text().strip() == query:
+                    dialog.set_projects(projects, total)
+
+            def failed(error) -> None:
+                self._move_request = 0
+                if error.kind != "auth":
+                    dialog.set_failed(error.message)
+
+            self._move_request = self.api.projects_page(self.session.email, done, failed, query=query,
+                                                        limit=config.PROJECTS_PAGE_SIZE)
+
+        dialog.queryChanged.connect(guarded(load))
+        load("")
+        accepted = dialog.exec()
+        if self._move_request:
+            self.api.abort(self._move_request)
+            self._move_request = 0
+        target = dialog.chosen() if accepted else None
+        if target is None:
+            return
+
+        def moved(item: Processing, to) -> None:
+            self.notify(f"“{item.name}” is moved to “{to.name}”.", Qgis.MessageLevel.Success,
+                        action=("Open project", lambda: self.session.select_project(to.id)))
+
+        self.processings.move(processing, target, moved)
 
     @guarded
     def delete(self, processing_id: str) -> None:
@@ -1822,8 +1903,8 @@ class Controller(QObject):
         project = self.session.project
         if not processing or not project:
             return
-        model = project.model(processing.model_id) or next(
-            (m for m in project.models if m.name == processing.model_name), None)
+        model = self._model(project, processing.model_id) or next(
+            (m for m in self._models(project) if m.name == processing.model_name), None)
         self.draft.model = model
         self.draft.options = set(processing.enabled_blocks) & {b.name for b in model.options} if model else set()
         # What can't be set again, said once, in words: the form shows each step it left empty

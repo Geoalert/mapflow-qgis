@@ -6,8 +6,8 @@ from typing import Callable, List, Optional, Tuple
 from qgis.PyQt.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import (QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
                              QPixmap)
-from qgis.PyQt.QtWidgets import (QAbstractButton, QAction, QApplication, QButtonGroup, QComboBox, QFrame,
-                                 QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QStyle,
+from qgis.PyQt.QtWidgets import (QAbstractButton, QAction, QActionGroup, QApplication, QButtonGroup, QComboBox, QFrame,
+                                 QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle,
                                  QStyleOptionButton, QStylePainter, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from . import icons
@@ -136,6 +136,56 @@ def tool(icon_name: str, tooltip: str, variant: str = "icon", size: int = 16,
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     widget.setAutoRaise(True)
     return widget
+
+
+class SortButton(QToolButton):
+    """The sort order of a paged list: a button with a menu of the orders, the chosen one checked. `compact`
+    shows the icon only (the dock is narrow) and names the order in the tooltip; otherwise the button reads
+    "Sort: Newest first". `changed` carries the chosen order's key."""
+    changed = pyqtSignal(str)
+
+    def __init__(self, orders, current: str, compact: bool = False, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.orders = tuple(orders)
+        self.compact = compact
+        self.setProperty("variant", "icon" if compact else "plain")
+        self.setIcon(icons.icon("sort", tokens()["ink"], 16))
+        self.setIconSize(QSize(16, 16))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAutoRaise(True)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if compact
+                                else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        self.actions_by_key = {}
+        for order in self.orders:
+            action = QAction(order.label, menu)
+            action.setCheckable(True)
+            action.setMenuRole(QAction.MenuRole.NoRole)
+            action.triggered.connect(guarded(lambda *_, key=order.key: self._choose(key)))
+            group.addAction(action)
+            menu.addAction(action)
+            self.actions_by_key[order.key] = action
+        self.setMenu(menu)
+        self.key = ""
+        self.set_current(current)
+
+    def set_current(self, key: str) -> None:
+        """Show an order as chosen, without `changed`."""
+        order = next((o for o in self.orders if o.key == key), self.orders[0])
+        self.key = order.key
+        self.actions_by_key[order.key].setChecked(True)
+        self.setToolTip(f"Sort: {order.label}")
+        self.setAccessibleName(f"Sort: {order.label}")
+        if not self.compact:
+            self.setText(f"Sort: {order.label}")
+
+    def _choose(self, key: str) -> None:
+        if key != self.key:
+            self.set_current(key)
+            self.changed.emit(key)
 
 
 def same_width(buttons: List[QWidget]) -> None:

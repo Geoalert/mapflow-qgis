@@ -330,7 +330,8 @@ class RunPage(QWidget):
             self.model_combo.addItem("Choose a model…")
             self._model_ids.append("")
         for model in models:
-            self.model_combo.addItem(model.name)
+            # A custom model by the name the account knows it by (its display name may be the newer one)
+            self.model_combo.addItem(model.display_name or model.name if model.is_custom else model.name)
             self._model_ids.append(model.id)
         self.model_combo.setCurrentIndex(self._model_ids.index(selected) if selected in self._model_ids else 0)
         del blocker

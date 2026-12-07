@@ -5,6 +5,10 @@
     - Its own Mapflow toolbar, and Check for updates in the plugin's menu (Plugins › Mapflow Next)
     - Dock panel with Start, Processings and Imagery sources tabs; a scenario gallery with 16 ready-made setups built on Mapflow models
     - Projects window: search, pin, rename or delete a project you own, see what's in each project and who it's shared with
+    - Projects and processings are listed newest first; a Sort button lists them oldest first or by name, and projects also by their last update
+    - Move a processing to another project from its ⋯ menu
+    - The scenario gallery's Custom models section shows the custom models connected to your account, ready to run
+    - Storage on My imagery opens My data in Mapflow Web; Plugin guide opens the Mapflow Next guide
     - Zoom z17–z21 with the scenario's recommended zoom; pick one image from a My imagery collection, whose extent becomes the area
     - Sign in with Mapflow in the browser and stay signed in across restarts; an API token as a fallback; both kept in the QGIS authentication database
     - Live cost estimate before every run; results load as styled GeoPackage layers or vector tiles

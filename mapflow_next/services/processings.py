@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal
 
@@ -12,20 +12,24 @@ from ..config import COST_DEBOUNCE_MS, POLL_FAILURES_BEFORE_ALERT, POLL_INTERVAL
 from ..core.draft import RunDraft
 from ..core.failures import ALERT, DROP, LOAD, POLL, STOP, USER, PollFailures, keeps_schedule, poll_notice, stronger
 from ..core.models import PlannedProcessing, Processing, Project, Status
+from ..core.sorting import DEFAULT_SORT, PROCESSING_SORTS, SortOrder
 from ..core.guard import guarded
 
 
 MAX_PAGE = 100
 
 
-def _merge(fresh: List[Processing], shown: List[Processing], complete: bool) -> List[Processing]:
-    """The refreshed newest page, then the older processings already shown below it (from "Show more").
+def _merge(fresh: List[Processing], shown: List[Processing], complete: bool,
+           newest_first: bool = True) -> List[Processing]:
+    """The refreshed first page, then the processings already shown below it (from "Show more").
     Something deleted inside the refreshed window drops out; older ones stay in place. A `complete` page
-    (the project has no more than it holds) is the whole list: nothing shown before survives it."""
+    (the project has no more than it holds) is the whole list: nothing shown before survives it.
+    `newest_first`: the list runs by creation date, newest first, so the rows below the page are the ones
+    created before its last. In any other order the rows below are the ones past its length."""
     if complete or len(shown) <= len(fresh):
         return list(fresh)
     ids = {p.id for p in fresh}
-    oldest = fresh[-1].created if fresh else None
+    oldest = fresh[-1].created if fresh and newest_first else None
     if oldest is None:
         tail = [p for p in shown[len(fresh):] if p.id not in ids]
     else:
@@ -63,7 +67,7 @@ class _Listing:
 
 class Processings(QObject):
     changed = pyqtSignal(list)              # [Processing] of the full listing, newest first
-    foundChanged = pyqtSignal(list)         # [Processing] of the search (the matches of `terms`), newest first
+    foundChanged = pyqtSignal(list)         # [Processing] of the view: the matches of `terms`, in the `sort` order
     started = pyqtSignal(object)            # Processing (may be None if the API answered without one)
     startFailed = pyqtSignal(str)
     finished = pyqtSignal(object)           # a watched processing reached OK
@@ -81,8 +85,12 @@ class Processings(QObject):
         self.api = api
         self.project: Optional[Project] = None
         self._full = _Listing()                 # the whole project, newest first: what the Start tab reads
-        self._found = _Listing()                # the matches of `terms`: a search is a listing of its own
-        self.terms = ""                         # the name search on screen; empty: the full listing is shown
+        # The list on screen when it is not the full listing: the matches of `terms`, or the project in another
+        # order than newest first. The full listing stays newest first whatever the page shows: the Start tab,
+        # the notices and the merge of a refreshed page read it so.
+        self._found = _Listing()
+        self.terms = ""                         # the name search on screen
+        self.sort: SortOrder = PROCESSING_SORTS[0]      # the order on screen
         self.opened: Optional[Processing] = None    # fetched by id for "Show": it is not on the loaded pages
         self._open_token = 0                    # moves on every `open()` and on a new project: older answers drop
         self._opened_refresh = 0                # the newest refresh of `opened`: older answers are dropped
@@ -163,7 +171,12 @@ class Processings(QObject):
     def has_more(self) -> bool:
         return self._full.has_more
 
-    # ---------- the search listing ----------
+    # ---------- the view: a search, or another order ----------
+
+    @property
+    def viewing(self) -> bool:
+        """The page shows the view (`found`), not the full listing: a search is on, or another order is chosen."""
+        return bool(self.terms) or self.sort.key != DEFAULT_SORT
 
     @property
     def found(self) -> List[Processing]:
@@ -238,6 +251,8 @@ class Processings(QObject):
         self._planned, self._planned_seq = [], self._planned_seq + 1
         self._poll.stop()
         self.refresh(LOAD)
+        if self.viewing:
+            self.refresh_search(LOAD)           # another order than newest first: its own first page
         self.changed.emit([])
         self.plannedChanged.emit([])
         self.foundChanged.emit([])
@@ -257,8 +272,24 @@ class Processings(QObject):
         if not self.project:
             return
         self.foundChanged.emit(self.found)
-        if terms:
+        if self.viewing:
             self.refresh_search(USER)           # the user waits on it: a failure shows at once
+
+    def set_sort(self, order: SortOrder) -> None:
+        """Show the project's processings in another order. Newest first is the full listing itself; any other
+        order is a listing of its own, asked from its first page. With a search on, its matches take the order."""
+        if order == self.sort:
+            return
+        self.sort = order
+        was_loading = self._found.loading
+        self._found.reset()
+        if was_loading:
+            self._settle()
+        if not self.project:
+            return
+        self.foundChanged.emit(self.found)
+        if self.viewing:
+            self.refresh_search(USER)
 
     def stop(self) -> None:
         """Unload: stop the timers and abort the pending requests. Emits nothing: the dock goes too."""
@@ -277,7 +308,7 @@ class Processings(QObject):
 
     def _tick(self) -> None:
         self.refresh(POLL)
-        if self.terms and not self._found.failures.stopped:
+        if self.viewing and not self._found.failures.stopped:
             self.refresh_search(POLL)
         if self.opened is not None and not self.opened.is_final:
             self._refresh_opened(POLL)
@@ -285,7 +316,7 @@ class Processings(QObject):
     def _watching(self) -> bool:
         """A processing of the full listing, of the search listing in use, or the opened card is not final: the poll
         goes on."""
-        return (self._full.active or bool(self.terms and self._found.active and not self._found.failures.stopped)
+        return (self._full.active or bool(self.viewing and self._found.active and not self._found.failures.stopped)
                 or (self.opened is not None and not self.opened.is_final))
 
     def _resume_poll(self) -> None:
@@ -341,7 +372,7 @@ class Processings(QObject):
         """Refresh what the page may show: the full listing, and the search when there is one. False if there is
         nothing to ask (no project)."""
         asked = self.refresh(trigger)
-        if self.terms:
+        if self.viewing:
             self.refresh_search(trigger)
         if asked:
             self._refresh_opened(trigger)
@@ -383,7 +414,7 @@ class Processings(QObject):
             if outcome == STOP:
                 self.opened = None
                 self.changed.emit(self._full.items)
-                if not self._watching() and not (self._full.failed or (self.terms and self._found.failed)):
+                if not self._watching() and not (self._full.failed or (self.viewing and self._found.failed)):
                     self._poll.stop()           # a list answer of this tick may have set it for the card
                 text = poll_notice(outcome, "opened processing", error.message, error.kind)
                 if text:
@@ -411,12 +442,12 @@ class Processings(QObject):
 
     @guarded
     def refresh_search(self, trigger: str) -> bool:
-        """Ask for the newest page of the matches of `terms`. A search that failed or that was refreshed in the
-        poll tells the user as a list of its own does."""
+        """Ask for the first page of the view (the matches of `terms`, in the `sort` order). A search that failed
+        or that was refreshed in the poll tells the user as a list of its own does."""
         return self._refresh(self._found, trigger)
 
     def _refresh(self, listing: _Listing, trigger: str) -> bool:
-        if not self.project or (listing is self._found and not self.terms):
+        if not self.project or (listing is self._found and not self.viewing):
             return False
         if listing.loading:
             listing.again = stronger(listing.again, trigger)
@@ -431,14 +462,14 @@ class Processings(QObject):
         limit = min(max(PROCESSINGS_PAGE_SIZE, len(listing.items)), MAX_PAGE)
         self.api.processings(project_id, partial(self._on_page, listing, project_id, token, limit, self._sent),
                              partial(self._on_page_error, listing, project_id, token, trigger), limit=limit,
-                             terms=self.terms if listing is self._found else "")
+                             **self._query(listing))
         if listing is self._full:
             self._ask_planned()
         return True
 
     def load_more(self) -> None:
         """The next page of older processings of the list on screen: the matches, while a search is shown."""
-        listing = self._found if self.terms else self._full
+        listing = self._found if self.viewing else self._full
         if not self.project or listing.loading_more or not listing.has_more:
             return
         listing.loading_more = True
@@ -446,9 +477,14 @@ class Processings(QObject):
         self._sent += 1
         self.api.processings(project_id, partial(self._on_more, listing, project_id, token, self._sent),
                              partial(self._on_more_error, listing, project_id, token),
-                             limit=PROCESSINGS_PAGE_SIZE, offset=len(listing.items),
-                             terms=self.terms if listing is self._found else "")
+                             limit=PROCESSINGS_PAGE_SIZE, offset=len(listing.items), **self._query(listing))
         self._emit(listing)
+
+    def _query(self, listing: _Listing) -> dict:
+        """What a page of this listing asks for: the full listing is the project newest first."""
+        if listing is self._found:
+            return {"terms": self.terms, "sort": self.sort}
+        return {"terms": "", "sort": PROCESSING_SORTS[0]}
 
     def _emit(self, listing: _Listing) -> None:
         (self.foundChanged if listing is self._found else self.changed).emit(listing.items)
@@ -494,7 +530,8 @@ class Processings(QObject):
         self._after_restart(items, sent)
         for item in items:
             self._note(item, sent)
-        listing.items = [p for p in _merge(items, listing.items, complete) if p.id not in self._deleted]
+        newest_first = listing is self._full or self.sort.key == DEFAULT_SORT
+        listing.items = [p for p in _merge(items, listing.items, complete, newest_first) if p.id not in self._deleted]
         listing.total = max(total, len(listing.items))
         listing.active = any(not p.is_final for p in items)
         if listing is self._full:
@@ -663,7 +700,7 @@ class Processings(QObject):
             if self.opened is not None and self.opened.id == processing.id:
                 self._opened_refresh += 1       # the card's answer asked for before this one is dropped
             self.changed.emit(self._full.items)
-            if self.terms:
+            if self.viewing:
                 self.foundChanged.emit(self._found.items)
             self.refresh_shown(LOAD)
 
@@ -673,22 +710,34 @@ class Processings(QObject):
 
         self.api.restart(processing.id, done, failed)
 
-    def delete(self, processing: Processing) -> None:
-        def done(_answer) -> None:
-            # Off the lists at once: the next page from Mapflow may still be on its way with it
-            self._deleted.add(processing.id)
-            if self.opened and self.opened.id == processing.id:
-                self.opened = None
-            for listing in (self._full, self._found):
-                before = len(listing.items)
-                listing.items = [p for p in listing.items if p.id != processing.id]
-                listing.total = max(listing.total - (before - len(listing.items)), len(listing.items))
-            self.changed.emit(self.items)
-            if self.terms:
-                self.foundChanged.emit(self.found)
-            self.refresh_shown(LOAD)
+    def _drop(self, processing_id: str) -> None:
+        """Off the lists at once: the next page from Mapflow may still be on its way with it."""
+        self._deleted.add(processing_id)
+        if self.opened and self.opened.id == processing_id:
+            self.opened = None
+        for listing in (self._full, self._found):
+            before = len(listing.items)
+            listing.items = [p for p in listing.items if p.id != processing_id]
+            listing.total = max(listing.total - (before - len(listing.items)), len(listing.items))
+        self.changed.emit(self.items)
+        if self.viewing:
+            self.foundChanged.emit(self.found)
+        self.refresh_shown(LOAD)
 
-        self.api.delete(processing.id, done, self._action_failed)
+    def delete(self, processing: Processing) -> None:
+        self.api.delete(processing.id, lambda _answer: self._drop(processing.id), self._action_failed)
+
+    def move(self, processing: Processing, project: Project, on_done: Callable[[Processing, Project], None]) -> None:
+        """Link the processing to another project. Once Mapflow has moved it, it leaves this project's lists (an
+        answer still on its way may list it: it is dropped) and `on_done` gets it and the project it went to."""
+        if self.project is not None and project.id == self.project.id:
+            return
+
+        def done(_answer) -> None:
+            self._drop(processing.id)
+            on_done(processing, project)
+
+        self.api.move(processing, project.id, done, self._action_failed)
 
     def rename(self, processing: Processing, name: str, description: str) -> None:
         self.api.rename(processing, name, description, lambda _: self.refresh_shown(LOAD), self._action_failed)

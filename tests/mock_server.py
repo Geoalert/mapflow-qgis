@@ -61,6 +61,7 @@ class State:
         self.catalog_too_large = False     # the catalog refuses the area as too large, as Mapflow does
         self.extra_mosaics = []            # collections added while the test runs (an empty one)
         self.created_projects = []         # POST /projects
+        self.moves = []                    # PUT /processings/{id}: (processing id, body)
         self.renamed_projects = {}         # PUT /projects/{id}: project id → (name, description)
         self.rename_project_requests = []  # …(id, body) of each such request that reached the route
         self.project_refusal = None        # a message: PUT /projects/{id} answers 409 with it
@@ -339,6 +340,21 @@ class Handler(BaseHTTPRequestHandler):
                 (self.state.starred.add if method == "POST" else self.state.starred.discard)(match.group(1))
             return self._send(200, "", "text/plain")
         match = re.fullmatch(r"/processings/([\w-]+)", path)
+        if method == "PUT" and match:
+            target = (body or {}).get("projectId")
+            with self.state.lock:
+                self.state.moves.append((match.group(1), body))
+                item = next((p for p in self.state.processings if p["id"] == match.group(1)), None)
+            if item is None:
+                return self._send(404, {"code": "NOT_FOUND", "message": "No processing"})
+            if not any(p["id"] == target for p in self._projects()):
+                return self._send(404, {"code": "NOT_FOUND", "message": "No project"})
+            with self.state.lock:
+                item["projectId"] = target
+                for key in ("name", "description"):
+                    if key in body:
+                        item[key] = body[key]
+            return self._send(200, item)
         if method == "DELETE" and match:
             with self.state.lock:
                 self.state.processings = [p for p in self.state.processings if p["id"] != match.group(1)]
@@ -354,6 +370,11 @@ class Handler(BaseHTTPRequestHandler):
             needle = (body.get("filter") or "").lower()
             if needle:
                 projects = [p for p in projects if needle in p["name"].lower()]
+            # The fixtures are listed newest first; a name order sorts them, an ascending date order reverses them
+            if body.get("sortBy") == "NAME":
+                projects.sort(key=lambda p: p["name"].lower(), reverse=body.get("sortOrder") == "DESC")
+            elif body.get("sortOrder") == "ASC":
+                projects.reverse()
             offset, limit = int(body.get("offset") or 0), int(body.get("limit") or 20)
             page = projects[offset:offset + limit]
             return self._send(200, {"results": page, "total": len(projects), "count": len(page)})
@@ -427,6 +448,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"code": "BAD_REQUEST", "message": "Invalid value for: body", "params": None})
             if terms:
                 items = [p for p in items if terms.lower() in (p["name"] or "").lower()]
+            if body.get("sortBy") == "NAME":
+                items.sort(key=lambda p: (p["name"] or "").lower(), reverse=body.get("sortOrder") == "DESC")
+            elif body.get("sortOrder") == "ASC":
+                items.reverse()                 # started first, listed first
             offset, limit = int(body.get("offset") or 0), int(body.get("limit") or 30)
             if limit > 100:
                 return self._send(400, {"code": "BAD_REQUEST", "message": "limit must be at most 100"})
