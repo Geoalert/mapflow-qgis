@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLab
 
 from ..config import Links
 from ..core import formatting
-from ..core.models import Project, Role
+from ..core.models import HOME, HOME_DESCRIPTION, Project, Role
 from ..core.sorting import DEFAULT_SORT, PROJECT_SORTS, arrange, find
 from . import icons
 from .theme import stylesheet, tokens
@@ -59,7 +59,7 @@ class ProjectTile(FocusRing, QFrame):
         self.setProperty("current", current)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(f"Project {project.name}")
+        self.setAccessibleName(HOME if project.is_default else f"Project {project.name}")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # tiles in a row share its height
         t = tokens()
         layout = QVBoxLayout(self)
@@ -69,19 +69,21 @@ class ProjectTile(FocusRing, QFrame):
         top = QHBoxLayout()
         top.setSpacing(8)
         badge = QLabel(self)
-        badge.setPixmap(icons.pixmap("users" if project.shared else "folder", t["ink"], 16))
+        badge.setPixmap(icons.pixmap("home" if project.is_default else "users" if project.shared else "folder",
+                                     t["ink"], 16))
         top.addWidget(badge)
-        top.addWidget(ElidedLabel(project.name or "Untitled project", "title"), 1)
+        top.addWidget(ElidedLabel(project.title, "title"), 1)
         pin = tool("pin-filled" if pinned else "pin", "Unpin" if pinned else "Pin to the top", "plain", 16)
         if pinned:
             pin.setIcon(icons.icon("pin-filled", t["primary"], 16))
         pin.clicked.connect(guarded(lambda *_: self.pinToggled.emit(project.id, not pinned)))
         self.pin_button = pin
+        pin.setVisible(not project.is_default)          # Home always comes first: nothing to pin
         top.addWidget(pin)
         layout.addLayout(top)
 
-        fallback = "Default project" if project.is_default else "No description"
-        description_text = (project.description or "").strip() or fallback
+        description_text = HOME_DESCRIPTION if project.is_default else \
+            (project.description or "").strip() or "No description"
         description = ElidedLabel(" ".join(description_text.split()), "meta")
         description.setTextFormat(Qt.TextFormat.PlainText)
         description.setToolTip(description_text)
@@ -177,6 +179,7 @@ class ProjectsDialog(QDialog):
         self.current_id: Optional[str] = None
         self.pinned_ids: List[str] = []
         self.pinned: Dict[str, Project] = {}
+        self.home: Optional[Project] = None          # the default project, shown first as Home, as in Mapflow Web
         self.results: List[Project] = []
         self.total = 0
         self.loading = False
@@ -256,8 +259,10 @@ class ProjectsDialog(QDialog):
 
     # ---------- data in ----------
 
-    def set_state(self, current_id: Optional[str], pinned_ids: List[str]) -> None:
+    def set_state(self, current_id: Optional[str], pinned_ids: List[str], home: Optional[Project] = None) -> None:
         self.current_id, self.pinned_ids = current_id, list(pinned_ids)
+        if home is not None:
+            self.home = home
         self.set_note("info", "")
         self._render()
 
@@ -344,12 +349,15 @@ class ProjectsDialog(QDialog):
         self.tiles = []
         self._columns = self._column_count()
         needle = self.search.text().strip().lower()
-        pinned = [self.pinned[i] for i in self.pinned_ids if i in self.pinned
+        home = self.home or next((p for p in self.results if p.is_default), None)
+        pinned = [self.pinned[i] for i in self.pinned_ids if i in self.pinned and not self.pinned[i].is_default
                   and (not needle or needle in self.pinned[i].name.lower())]
         # Pinned ones are all here, not paged: they take the order the server gives the rest
         pinned = arrange(pinned, find(PROJECT_SORTS, self.sort_key), lambda p: p.created, lambda p: p.updated,
                          lambda p: p.name)
-        rest = [p for p in self.results if p.id not in self.pinned_ids]
+        rest = [p for p in self.results if p.id not in self.pinned_ids and not p.is_default]
+        if home is not None and (not needle or needle in HOME.lower()):
+            self._section(HOME, [home])             # always first, whatever the order: not a project to sort
         if pinned:
             self._section("Pinned", pinned)
         if rest:

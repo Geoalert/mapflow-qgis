@@ -1717,7 +1717,7 @@ def check_delete_project(iface, plugin, state):
               "deleting the open project opens the default project")
         wait_until(lambda: tile_of("project-2") is None and processings.project is not None
                    and processings.project.id == "project-1" and requests("POST", listing) > asked, 5)
-        check(header()[0] == session.default_project.name and tile_of("project-2") is None
+        check(header()[0] == "Home" and tile_of("project-2") is None
               and all(p.id != "project-2" for p in session.projects) and processings.project.id == "project-1",
               f"…the dock header shows it and the project is out of every list ({header()})")
         check(window.current_id == "project-1" and tile_of("project-1").property("current"),
@@ -1726,7 +1726,7 @@ def check_delete_project(iface, plugin, state):
         wait_until(lambda: False, 0.6)
         check(requests("POST", page) == asked_page and processings.project.id == "project-1",
               "…the poll of the deleted project stops")
-        check(lines() == ["Project “Harbor” is deleted. The default project is open instead."]
+        check(lines() == ["Project “Harbor” is deleted. Home is open instead."]
               and iface.bar.messages[-1][0] == success,
               f"…one line names the deleted project, and no “gone” line is shown ({lines()})")
         check(requests("POST", listing) > asked, "…the project list is loaded again")
@@ -3043,11 +3043,26 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
         check(dialog.move_button.isEnabled() and dialog.chosen().id == "project-2", "MOVE: …a choice enables Move")
         dialog.deleteLater()
 
+        # Home (the default project) comes first, as in Mapflow Web, and only when the processing is in a project
+        home = ProjectModel(id="project-h", name="Default", is_default=True)
+        to_home = MoveDialog("Alpha survey", "project-2", home=home)
+        pier = ProjectModel(id="project-3", name="Pier")
+        to_home.set_projects([ProjectModel(id="project-2", name="Harbor"), pier], 2)
+        check([p.id for p in to_home.projects] == ["project-h", "project-3"]
+              and to_home.list.item(0).text().startswith("Home"), "MOVE: Home is offered first, by that name")
+        to_home.search.setText("pier")
+        to_home.set_projects([ProjectModel(id="project-3", name="Pier")], 1)
+        check([p.id for p in to_home.projects] == ["project-3"], "MOVE: …and not when the search is for another name")
+        in_home = MoveDialog("Alpha survey", "project-h", home=home)
+        in_home.set_projects([ProjectModel(id="project-3", name="Pier")], 1)
+        check([p.id for p in in_home.projects] == ["project-3"], "MOVE: a processing in Home isn't offered Home")
+
         class Fake:
             made = []
 
-            def __init__(self, name, current, parent=None):
+            def __init__(self, name, current, parent=None, home=None):
                 Fake.made.append((name, current))
+                Fake.home = home
                 self.search = type("Field", (), {"text": staticmethod(lambda: "")})()
                 self.queryChanged = type("Signal", (), {"connect": staticmethod(lambda slot: None)})()
 
@@ -3073,10 +3088,16 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
             check(body.get("projectId") == "project-2" and body.get("name") == "Alpha survey",
                   f"MOVE: PUT /processings/{{id}} carries the chosen project and keeps the name ({body})")
             check(Fake.made == [("Alpha survey", "project-1")], "MOVE: the dialog leaves out the open project")
+            check(Fake.home is not None and Fake.home.is_default, "MOVE: the dialog is given Home")
             check(wait_until(lambda: all(p.id != "sort-a" for p in processings.items), 5),
                   "MOVE: the moved processing leaves the open project's list")
             told = [text for _level, text in iface.bar.messages[before:]]
             check(any("“Alpha survey” is moved to “Harbor”" in t for t in told), f"MOVE: the user is told ({told})")
+            source = processings.project
+            processings.set_project(ProjectModel(id="project-2", name="Harbor"))
+            check(wait_until(lambda: any(p.id == "sort-a" for p in processings.items), 5),
+                  f"MOVE: the moved processing is listed in the project it went to ({processings.items})")
+            processings.set_project(source)
             state.moves.clear()
             page.move.emit("no-such-processing")
             check(not wait_until(lambda: state.moves, 0.5), "MOVE: nothing is sent for a processing that isn't held")
@@ -3087,7 +3108,6 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
         page.sort_button.set_current("newest")
         state.processings = saved_processings
         state.moves.clear()
-        processings._deleted.discard("sort-a")
         reload()
 
 
@@ -6587,7 +6607,7 @@ def main():
     check(not too_wide and plugin.dock.minimumWidth() == narrow and content.minimumSizeHint().width() <= narrow,
           f"every page fits a {narrow} px dock with its scroll bar, and so does the header with a long project name "
           f"({too_wide or 'all fit'}, content {content.minimumSizeHint().width()} px)")
-    content.project_button.set_full_text(session.project.name)
+    content.project_button.set_full_text(session.project.title)
     # My imagery's two upload buttons: one above the other in the narrow dock, side by side in a wide one; their
     # text is never cut
     pair = content.imagery.upload_buttons
@@ -8178,6 +8198,13 @@ def main():
           "the project button opens the projects window with the first page")
     check(len(projects_window.tiles) == 24 and wait_until(lambda: projects_window.more_button.isVisible(), 2),
           "projects show as tiles, with “Show more”")
+    home_tile = projects_window.tiles[0]
+    home_texts = [w.text() for w in home_tile.findChildren(QLabel)]
+    check(home_tile.project.is_default and "Home" in home_texts and not home_tile.pin_button.isVisibleTo(home_tile)
+          and sum(t.project.is_default for t in projects_window.tiles) == 1,
+          f"the default project comes first, once, as Home, with nothing to pin, as in Mapflow Web ({home_texts})")
+    check(content.project_button.full_text() == "Home" and "Home:" in content.project_button.toolTip(),
+          f"the header calls the default project Home ({content.project_button.full_text()})")
     harbor = next(t for t in projects_window.tiles if t.project.id == "project-2")
     pills = [w.text() for w in harbor.findChildren(QLabel)]
     check(any(t.startswith("Shared · 3 people") for t in pills) and any("12 done" in t for t in pills)
@@ -8190,7 +8217,7 @@ def main():
           f"a project starred in Mapflow Web is pinned here ({controller.pinned_projects()})")
     pin_target = next(t for t in projects_window.tiles if t.project.id == "project-30")
     pin_target.pin_button.click()
-    check(projects_window.tiles[0].project.id == "project-30"
+    check(projects_window.tiles[1].project.id == "project-30"
           and controller.pinned_projects() == ["project-30", "project-3"],
           "a pinned project moves to the top and stays pinned")
     check(wait_until(lambda: "project-30" in state.starred, 3)

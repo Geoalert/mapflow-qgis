@@ -22,6 +22,13 @@ Delete a project and its resources.
 
 ## Plugin behaviour
 
+- **Home.** Mapflow makes a default project (`isDefault: true`) for every account so that a first processing
+  needs no project. Like Mapflow Web, the plugin never shows it as a project: it is **Home**, the place for
+  processings that are in no project, to be sorted into projects later. The dock header says "Home" with a
+  house icon; the Projects window shows Home first, in a section of its own, whatever the order or the page
+  (it is held from `GET /projects/default`, not taken from the list), with no pin and no description field;
+  the Move dialog offers "Home · no project" first, so a processing can leave a project too. Notices say
+  "Home is open instead" where the default project opens. On the API it stays the default project.
 - **Rename** (name and description) and **delete** are offered to the project's owner, and never for the
   default project. Delete asks for confirmation first: it removes the project's processings with it.
 - **Sharing** stays in Mapflow Web: the plugin's "Share" opens the project there.

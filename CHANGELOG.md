@@ -7,6 +7,7 @@
     - Projects window: search, pin, rename or delete a project you own, see what's in each project and who it's shared with
     - Projects and processings are listed newest first; a Sort button lists them oldest first or by name, and projects also by their last update
     - Move a processing to another project from its ⋯ menu
+    - The default project is shown as Home, as in Mapflow Web: processings in no project, first in the Projects window and in Move
     - My imagery tab: Find by name, and a Sort button (newest or oldest first, by name, largest first)
     - The scenario gallery's Custom models section shows the custom models connected to your account, ready to run
     - Storage on My imagery opens My data in Mapflow Web; Plugin guide opens the Mapflow Next guide

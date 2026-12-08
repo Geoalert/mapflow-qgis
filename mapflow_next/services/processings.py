@@ -239,6 +239,7 @@ class Processings(QObject):
         self.project = project
         self.terms = ""
         self.opened = None
+        self._deleted = set()                   # of the last project: a moved processing shows in its new one
         self._open_token += 1
         self._gone_id = None
         self._full.reset()                      # a list still loading for the previous project no longer counts

@@ -1367,14 +1367,14 @@ def test_an_empty_list_text_comes_only_after_a_successful_answer():
 
 def test_project_gone_text_says_what_opened():
     from mapflow_next.core.failures import project_gone_text
-    assert "Roads" in project_gone_text("Roads", True) and "default" in project_gone_text("Roads", True)
+    assert "Roads" in project_gone_text("Roads", True) and "Home is open" in project_gone_text("Roads", True)
     assert "no other project" in project_gone_text("Roads", False)
     assert project_gone_text("", True).startswith("The project")
 
 
 def test_project_deleted_text_names_the_project_and_what_opened():
     from mapflow_next.core.failures import project_deleted_text
-    assert project_deleted_text("Roads", True) == "Project “Roads” is deleted. The default project is open instead."
+    assert project_deleted_text("Roads", True) == "Project “Roads” is deleted. Home is open instead."
     assert "no other project to open" in project_deleted_text("Roads", False)
     assert project_deleted_text("Roads", None) == "Project “Roads” is deleted."
     assert project_deleted_text("", True).startswith("The project")
@@ -2848,3 +2848,12 @@ def test_the_catalogue_puts_the_account_models_first_in_custom_and_takes_them_aw
     assert catalogue.set_account_models([]) is True
     assert [s.id for s in catalogue.in_category("custom")] == static_custom
     assert catalogue.get("model:wd-custom-solar") is None
+
+
+def test_the_default_project_is_called_home():
+    """As in Mapflow Web: the default project is Home, for processings in no project; the others keep their name."""
+    me = "me@example.com"
+    default = Project.from_api(dict(PROJECT, isDefault=True), me)
+    other = Project.from_api(dict(PROJECT, isDefault=False, name=""), me)
+    named = Project.from_api(dict(PROJECT, isDefault=False), me)
+    assert default.title == "Home" and other.title == "Untitled project" and named.title == PROJECT["name"]

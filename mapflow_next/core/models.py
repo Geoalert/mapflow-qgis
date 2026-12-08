@@ -287,6 +287,12 @@ class UserStatus:
 
 # ---------- projects ----------
 
+# Mapflow makes a default project for every account. Like Mapflow Web, the plugin calls it Home: the place for
+# processings that are in no project yet, to be sorted into projects later if the user wants.
+HOME = "Home"
+HOME_DESCRIPTION = "Processings that are in no project"
+
+
 @dataclass
 class Project:
     id: str
@@ -358,6 +364,11 @@ class Project:
     def shared(self) -> bool:
         """Shared with other people, or shared with me by someone else."""
         return self.members > 0 or self.role is not Role.owner
+
+    @property
+    def title(self) -> str:
+        """The name the user sees: Home for the default project, as in Mapflow Web."""
+        return HOME if self.is_default else (self.name or "Untitled project")
 
     @property
     def can_edit(self) -> bool:

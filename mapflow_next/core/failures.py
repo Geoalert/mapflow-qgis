@@ -90,7 +90,7 @@ def empty_list_text(what: str, none_text: str, loaded: bool, loading: bool, fail
 def project_gone_text(name: str, opened_default: bool) -> str:
     label = f"“{name}”" if name else "The project"
     if opened_default:
-        return f"{label} is gone or no longer shared with you. The default project is open instead."
+        return f"{label} is gone or no longer shared with you. Home is open instead."
     return f"{label} is gone or no longer shared with you, and there is no other project to open."
 
 
@@ -100,7 +100,7 @@ def project_deleted_text(name: str, opened_default: Optional[bool]) -> str:
     if opened_default is None:
         return f"{label} is deleted."
     if opened_default:
-        return f"{label} is deleted. The default project is open instead."
+        return f"{label} is deleted. Home is open instead."
     return f"{label} is deleted, and there is no other project to open."
 
 

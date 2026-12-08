@@ -21,7 +21,7 @@ from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
-from .core.models import BillingType, CatalogImage, Processing, SourceInfo, StorageLimits, UserStatus
+from .core.models import HOME, BillingType, CatalogImage, Processing, SourceInfo, StorageLimits, UserStatus
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
@@ -465,7 +465,8 @@ class Controller(QObject):
         dialog.search.blockSignals(False)
         dialog.query = ""
         dialog.set_sort(self.project_sort.key)
-        dialog.set_state(self.session.project.id if self.session.project else None, self.pinned_projects())
+        dialog.set_state(self.session.project.id if self.session.project else None, self.pinned_projects(),
+                         self.session.default_project)
         self._query_projects("")
         told = []                       # the pins and the starred list fail together: one line
 
@@ -1695,7 +1696,7 @@ class Controller(QObject):
                                            loaded=shown[4], failed=shown[5],
                                            can_run=project.role.can_run if project else False,
                                            terms=p.terms, opened=None if p.terms else p.opened, planned=p.planned)
-        self.content.start.set_recent(project.name if project else "", p.items, in_map)
+        self.content.start.set_recent(project.title if project else "", p.items, in_map)
 
     @guarded
     def on_finished(self, processing: Processing) -> None:
@@ -1778,7 +1779,7 @@ class Controller(QObject):
         project = self.session.project
         if not processing or not project or not project.role.can_manage:
             return
-        dialog = MoveDialog(processing.name, project.id, self.iface.mainWindow())
+        dialog = MoveDialog(processing.name, project.id, self.iface.mainWindow(), home=self.session.default_project)
 
         def load(query: str) -> None:
             if self._move_request:
@@ -1808,8 +1809,10 @@ class Controller(QObject):
             return
 
         def moved(item: Processing, to) -> None:
-            self.notify(f"“{item.name}” is moved to “{to.name}”.", Qgis.MessageLevel.Success,
-                        action=("Open project", lambda: self.session.select_project(to.id)))
+            where = HOME if to.is_default else f"“{to.name}”"
+            self.notify(f"“{item.name}” is moved to {where}.", Qgis.MessageLevel.Success,
+                        action=(f"Open {HOME}" if to.is_default else "Open project",
+                                lambda: self.session.select_project(to.id)))
 
         self.processings.move(processing, target, moved)
 

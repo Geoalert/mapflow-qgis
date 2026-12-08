@@ -6,7 +6,7 @@ from typing import List, Optional
 from qgis.PyQt.QtCore import Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
-from ..core.models import Project
+from ..core.models import HOME, HOME_DESCRIPTION, Project
 from . import icons
 from .theme import stylesheet, tokens
 from .widgets import Callout, button, label
@@ -20,9 +20,10 @@ class MoveDialog(QDialog):
     are the projects where the user can't run processings (read only): Mapflow would refuse the move."""
     queryChanged = pyqtSignal(str)
 
-    def __init__(self, processing_name: str, current_project_id: str, parent=None):
+    def __init__(self, processing_name: str, current_project_id: str, parent=None, home: Optional[Project] = None):
         super().__init__(parent)
         self.current_project_id = current_project_id
+        self.home = home                        # the default project: offered first as Home, outside any project
         self.projects: List[Project] = []
         self.setObjectName("mfRoot")
         self.setWindowTitle("Move processing")
@@ -65,15 +66,20 @@ class MoveDialog(QDialog):
 
     def set_projects(self, projects: List[Project], total: int) -> None:
         """One page of the answer: the projects a processing can move to, and a line when more match."""
-        self.projects = [p for p in projects if p.id != self.current_project_id and p.role.can_run]
+        query = self.search.text().strip()
+        home = self.home or next((p for p in projects if p.is_default), None)
+        listed = [p for p in projects if not p.is_default]
+        if home is not None and (not query or query.lower() in HOME.lower()):
+            listed.insert(0, home)              # Home first, as in Mapflow Web, whatever the search's page holds
+        self.projects = [p for p in listed if p.id != self.current_project_id and p.role.can_run]
         self.list.clear()
         for project in self.projects:
-            text = f"{project.name or 'Untitled project'}" + ("  ·  default" if project.is_default else "")
-            item = QListWidgetItem(icons.icon("users" if project.shared else "folder", tokens()["ink"], 16), text)
+            icon = "home" if project.is_default else "users" if project.shared else "folder"
+            text = f"{HOME}  ·  no project" if project.is_default else project.title
+            item = QListWidgetItem(icons.icon(icon, tokens()["ink"], 16), text)
             item.setData(PROJECT_ID, project.id)
-            item.setToolTip(project.description or project.name)
+            item.setToolTip(HOME_DESCRIPTION if project.is_default else project.description or project.name)
             self.list.addItem(item)
-        query = self.search.text().strip()
         if not self.projects:
             self.note.set("info", f"No other project matches “{query}”." if query else
                           "You have no other project to move it to. Create one in the Projects window.")
