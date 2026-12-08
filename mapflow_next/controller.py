@@ -23,7 +23,7 @@ from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
 from .core.models import BillingType, CatalogImage, Processing, SourceInfo, StorageLimits, UserStatus
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
-from .core.sorting import PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
+from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
 from .qgis_bridge import message_bar
 from .qgis_bridge.draw_tool import PolygonDrawTool
@@ -196,7 +196,11 @@ class Controller(QObject):
         imagery_page.showImage.connect(self.show_image)
         imagery_page.useMosaic.connect(self.use_mosaic)
         imagery_page.showMosaic.connect(self.show_mosaic)
-        imagery_page.moreMosaics.connect(guarded(self.imagery.load_more_mosaics))
+        imagery_page.moreMosaics.connect(guarded(lambda: self.imagery.load_more_view() if self.imagery.viewing
+                                                 else self.imagery.load_more_mosaics()))
+        imagery_page.mosaicQueryChanged.connect(guarded(lambda query: self.imagery.set_view(query=query)))
+        imagery_page.mosaicSortChanged.connect(
+            guarded(lambda key: self.imagery.set_view(sort=find_sort(MOSAIC_SORTS, key))))
         imagery_page.uploadRequested.connect(guarded(lambda *_: self.upload()))
         imagery_page.layerUploadRequested.connect(self.upload_layers)
         imagery_page.geotiff_layers = lambda: [(layer.id(), layer.name()) for layer in rasters.geotiff_layers()]
@@ -234,6 +238,7 @@ class Controller(QObject):
                 query, found, self.imagery.found_total, self.imagery.found_loading,
                 failed=self.imagery.found_failed)))
         self.imagery.mosaicImagesChanged.connect(self.on_mosaic_images)
+        self.imagery.mosaicViewChanged.connect(guarded(lambda: self._mosaic_render.start()))
         self.imagery.uploadProgress.connect(self._upload_progress)
         self.imagery.on_duplicate = lambda file, collection: self._ask_duplicate([file], collection)
         self.imagery.uploadDone.connect(guarded(lambda name: (
@@ -340,6 +345,10 @@ class Controller(QObject):
             self.imagery.reset_busy()
             self._show_storage_limits()
             self.imagery.forget_mosaics()
+            search = self.content.imagery.mosaic_search      # the next account starts with its full list
+            search.blockSignals(True)
+            search.clear()
+            search.blockSignals(False)
             # The next account has its own custom models: the cards of this one leave the gallery
             if self.catalogue.set_account_models([]) and self.gallery is not None:
                 self.gallery.reload()
@@ -2327,10 +2336,16 @@ class Controller(QObject):
         self.notify(project_gone_text(name, opened), Qgis.MessageLevel.Warning, duration=10)
 
     def _show_mosaics(self, chosen: Optional[str]) -> None:
-        """The My imagery tab's collections: the pages loaded, of all there are."""
-        self.content.imagery.set_mosaics(self.imagery.mosaics, chosen, self.imagery.mosaics_total,
-                                         self.imagery.loading_mosaics, loaded=self.imagery.mosaics_loaded,
-                                         failed=self.imagery.mosaics_failed)
+        """The My imagery tab's collections: the pages loaded, of all there are. With a search or another order
+        on, the tab's own list (`view`) instead."""
+        i = self.imagery
+        if i.viewing:
+            self.content.imagery.set_mosaics(i.view, chosen, i.view_total, i.view_loading,
+                                             loaded=not i.view_loading and not i.view_failed, failed=i.view_failed,
+                                             query=i.view_query)
+            return
+        self.content.imagery.set_mosaics(i.mosaics, chosen, i.mosaics_total, i.loading_mosaics,
+                                         loaded=i.mosaics_loaded, failed=i.mosaics_failed)
 
     @guarded
     def _render_mosaics(self) -> None:

@@ -12,7 +12,7 @@ from ..config import (IMAGE_DOWNLOAD_TIMEOUT_S, PROCESSINGS_PAGE_SIZE, PROJECTS_
                       SEARCH_PAGE_SIZE)
 from ..core.models import (CatalogImage, ImageDownload, Mosaic, MosaicImage, PlannedProcessing, Processing, Project,
                            StorageLimits, UserStatus, aois_geojson, planned_processings)
-from ..core.sorting import PROCESSING_SORTS, PROJECT_SORTS, SortOrder
+from ..core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, SortOrder
 from .http import Http
 
 OnError = Optional[Callable]
@@ -178,11 +178,12 @@ class MapflowApi:
                                                     int((d or {}).get("total") or 0)))
 
     def mosaic_page(self, offset: int, limit: int, query: str, on_done: Callable[[List[Mosaic], int, bool], None],
-                    on_error: OnError = None) -> None:
-        """One page of the user's collections, newest first (GET rasters/mosaic/page). `query` searches the
-        collections' and their images' names on the server; empty matches all (an empty name_contains is
-        refused with 422, so it isn't sent). `on_done` gets (collections, total, has_next)."""
-        params = {"offset": offset, "limit": limit, "sort": "created_at", "order": "desc"}
+                    on_error: OnError = None, sort: SortOrder = MOSAIC_SORTS[0]) -> None:
+        """One page of the user's collections in the `sort` order, newest first by default (GET
+        rasters/mosaic/page). `query` searches the collections' and their images' names on the server; empty
+        matches all (an empty name_contains is refused with 422, so it isn't sent). `on_done` gets (collections,
+        total, has_next)."""
+        params = {"offset": offset, "limit": limit, "sort": sort.sort_by, "order": sort.sort_order}
         if query.strip():
             params["name_contains"] = query.strip()
 

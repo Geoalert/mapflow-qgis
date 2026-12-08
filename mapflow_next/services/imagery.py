@@ -14,6 +14,7 @@ from ..config import MOSAICS_PAGE_SIZE, POLL_FAILURES_BEFORE_ALERT
 from ..core.failures import ALERT, STOP, PollFailures, poll_notice
 from ..core.messages import image_download_failure
 from ..core.models import CatalogImage, ImageDownload, Mosaic, MosaicImage, StorageLimits
+from ..core.sorting import DEFAULT_SORT, MOSAIC_SORTS, SortOrder
 
 # A refresh reloads the listing in one request up to this many; collections loaded beyond stay as they are
 MAX_RELOAD = 200
@@ -25,6 +26,7 @@ class Imagery(QObject):
     searchFailed = pyqtSignal(str)
     mosaicsChanged = pyqtSignal(list)         # the listing: [Mosaic] loaded so far
     mosaicSearchChanged = pyqtSignal(str, list)   # query, [Mosaic] found so far ("" when the search ended)
+    mosaicViewChanged = pyqtSignal()          # the My imagery tab's own search or order answered (see `view`)
     mosaicImagesChanged = pyqtSignal(str, list)   # mosaic id, [MosaicImage]
     uploadProgress = pyqtSignal(int)          # percent
     uploadDone = pyqtSignal(str)              # collection name
@@ -71,6 +73,16 @@ class Imagery(QObject):
         self.found_loading = False
         self.found_failed = False
         self._found_id = 0
+        # The My imagery tab's list when it is not the listing: a name search of its own (the My imagery window
+        # has the one above), or another order than newest first. The listing stays newest first: the scenarios
+        # and the run form take its first collection as the newest.
+        self.view: List[Mosaic] = []
+        self.view_query = ""
+        self.view_sort: SortOrder = MOSAIC_SORTS[0]
+        self.view_total = 0
+        self.view_loading = False
+        self.view_failed = False
+        self._view_id = 0
         self._downloads: Set[str] = set()       # ids of the images being downloaded
         self._download_epoch = 0                # moves when the downloads stop: an answer of an older one is dropped
 
@@ -192,6 +204,8 @@ class Imagery(QObject):
             self.mosaics = fresh + [m for m in self.mosaics[limit:] if m.id not in seen]
             self.mosaics_total = max(total, len(self.mosaics))
             self.mosaicsChanged.emit(self.mosaics)
+            if self.viewing:
+                self._load_view("refresh")          # made, renamed or deleted elsewhere: the tab's list too
 
         def failed(error: ApiError) -> None:
             if listing != self._listing_id:
@@ -280,6 +294,67 @@ class Imagery(QObject):
                 if error.kind != "auth":
                     self.notice.emit(f"The search didn't work: {error.message}")
         self.api.mosaic_page(offset, MOSAICS_PAGE_SIZE, query, done, failed)
+
+    # ---------- the My imagery tab's search and order ----------
+
+    @property
+    def viewing(self) -> bool:
+        """The tab shows `view`, not the listing: a name search is on, or another order is chosen."""
+        return bool(self.view_query) or self.view_sort.key != DEFAULT_SORT
+
+    def set_view(self, query: Optional[str] = None, sort: Optional[SortOrder] = None) -> None:
+        """Search the tab's collections by name (or an image's file name) and/or order them: asked of the server
+        from the first page. An empty query in the newest-first order is the listing again."""
+        if query is not None:
+            self.view_query = query.strip()
+        if sort is not None:
+            self.view_sort = sort
+        self._load_view("new")
+
+    def load_more_view(self) -> None:
+        if self.viewing and not self.view_loading and len(self.view) < self.view_total:
+            self._load_view("more")
+
+    def _load_view(self, mode: str) -> None:
+        """`mode`: "new" (a new search or order: the first page), "more" (the next page) or "refresh" (as many
+        as are shown, again, after the listing changed)."""
+        self._view_id += 1
+        request = self._view_id
+        if not self.viewing:
+            self.view, self.view_total, self.view_loading, self.view_failed = [], 0, False, False
+            self.mosaicViewChanged.emit()
+            return
+        if mode == "new":
+            self.view, self.view_total = [], 0
+        offset = len(self.view) if mode == "more" else 0
+        limit = MOSAICS_PAGE_SIZE if mode != "refresh" else \
+            min(MAX_RELOAD, max(MOSAICS_PAGE_SIZE, -(-len(self.view) // MOSAICS_PAGE_SIZE) * MOSAICS_PAGE_SIZE))
+        self.view_loading, self.view_failed = True, False
+        self.mosaicViewChanged.emit()               # "Loading…", or "Show more" says it's loading
+
+        def done(items: List[Mosaic], total: int, _has_next: bool) -> None:
+            if request != self._view_id:
+                return                              # typed on, or another order, since
+            self.view_loading = False
+            fresh = self._remember(items)
+            if mode == "more":
+                known = {m.id for m in self.view}
+                added = [m for m in fresh if m.id not in known]
+                self.view += added
+                self.view_total = max(total, len(self.view)) if added else len(self.view)
+            else:
+                self.view = fresh
+                self.view_total = max(total, len(self.view))
+            self.mosaicViewChanged.emit()
+
+        def failed(error: ApiError) -> None:
+            if request != self._view_id:
+                return
+            self.view_loading, self.view_failed = False, True
+            self.mosaicViewChanged.emit()
+            if error.kind != "auth" and mode != "refresh":     # the listing's own refresh tells its failures
+                self.notice.emit(f"Collections didn't load: {error.message}")
+        self.api.mosaic_page(offset, limit, self.view_query, done, failed, sort=self.view_sort)
 
     @property
     def has_more_found(self) -> bool:
@@ -385,6 +460,8 @@ class Imagery(QObject):
         self._search_id += 1
         self._listing_id += 1
         self._found_id += 1
+        self._view_id += 1
+        self.view_loading = False
         self._downloads.clear()
         self._download_epoch += 1
         self._forget_failures()
@@ -405,6 +482,7 @@ class Imagery(QObject):
         """After sign-out: the next account's collections are listed afresh, none of these kept."""
         self.mosaics, self.mosaics_total, self._mosaics_at = [], 0, 0.0
         self.found, self.found_query, self.found_total = [], "", 0
+        self.view, self.view_query, self.view_total, self.view_failed = [], "", 0, False
         self._known.clear()
         self.images.clear()
         self._forget_failures()
@@ -578,6 +656,10 @@ class Imagery(QObject):
                 self.found = [m for m in self.found if m.id != mosaic_id]
                 self.found_total = max(0, self.found_total - 1)
                 self.mosaicSearchChanged.emit(self.found_query, self.found)
+            if any(m.id == mosaic_id for m in self.view):
+                self.view = [m for m in self.view if m.id != mosaic_id]
+                self.view_total = max(0, self.view_total - 1)
+                self.mosaicViewChanged.emit()
             self.images.pop(mosaic_id, None)
             self._known.pop(mosaic_id, None)
             self.mosaicsChanged.emit(self.mosaics)
@@ -665,10 +747,12 @@ class Imagery(QObject):
         def done(_data):
             known = self.get_mosaic(mosaic_id)
             old = known.name if known is not None else name
-            for mosaic in (*self.mosaics, *self.found, *([known] if known else [])):
+            for mosaic in (*self.mosaics, *self.found, *self.view, *([known] if known else [])):
                 if mosaic.id == mosaic_id:
                     mosaic.name, mosaic.tags = name, list(tags)
             self.mosaicsChanged.emit(self.mosaics)
+            if self.viewing:
+                self.mosaicViewChanged.emit()
             on_done(old)
 
         self.api.update_mosaic(mosaic_id, name, tags, done, lambda error: on_error(error.message))

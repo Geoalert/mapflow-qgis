@@ -38,6 +38,14 @@ PROCESSING_SORTS: Tuple[SortOrder, ...] = (
     SortOrder("name", "Name A–Z", "NAME", "ASC"),
 )
 
+# My imagery collections (GET rasters/mosaic/page): `sort` and `order` query parameters, in Mapflow's own words
+MOSAIC_SORTS: Tuple[SortOrder, ...] = (
+    SortOrder(NEWEST, "Newest first", "created_at", "desc"),
+    SortOrder("oldest", "Oldest first", "created_at", "asc"),
+    SortOrder("name", "Name A–Z", "name", "asc"),
+    SortOrder("largest", "Largest first", "size_in_bytes", "desc"),
+)
+
 
 def find(orders: Sequence[SortOrder], key: Optional[str]) -> SortOrder:
     """The order with this key; an unknown or missing key (an older setting) is the default, newest first."""

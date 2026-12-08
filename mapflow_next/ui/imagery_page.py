@@ -5,7 +5,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from qgis.PyQt.QtCore import QDate, QSize, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QPixmap
-from qgis.PyQt.QtWidgets import (QComboBox, QDateEdit, QHBoxLayout, QLabel, QProgressBar,
+from qgis.PyQt.QtWidgets import (QComboBox, QDateEdit, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                                  QPushButton, QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from .. import config
@@ -13,11 +13,12 @@ from ..config import Links
 from ..core import formatting
 from ..core.failures import empty_list_text
 from ..core.models import CatalogImage, Mosaic
+from ..core.sorting import DEFAULT_SORT, MOSAIC_SORTS
 from . import icons
 from .layer_picker import pick_layers
 from .theme import set_prop, tokens
-from .widgets import (ButtonGrid, Callout, Card, Combo, DropCard, DropTarget, ElidedLabel, Pill, RangeSlider,
-                      Segmented, Toggle, button, clear_layout, hbox, label, link, placeholder, release_focus, rounded,
+from .widgets import (ButtonGrid, Callout, Card, Combo, DropCard, DropTarget, ElidedLabel, Pill, RangeSlider, Segmented,
+                      SortButton, Toggle, button, clear_layout, hbox, label, link, placeholder, release_focus, rounded,
                       same_width, tool, vbox)
 from ..core.guard import guarded
 
@@ -37,6 +38,8 @@ class ImageryPage(QWidget):
     showMosaic = pyqtSignal(str)
     typesChanged = pyqtSignal(list)           # the Mosaics/Scenes filter: ["MOSAIC"], ["IMAGE"] or [] for both
     moreMosaics = pyqtSignal()                # "Show more" under the collections: their next page
+    mosaicQueryChanged = pyqtSignal(str)      # "Find by name": the trimmed text, once typing pauses
+    mosaicSortChanged = pyqtSignal(str)       # the key of the order chosen (core.sorting.MOSAIC_SORTS)
     uploadRequested = pyqtSignal()
     layerUploadRequested = pyqtSignal(list)   # GeoTIFF layers of the project, by layer id
     areaAction = pyqtSignal(str)              # draw | extent: the same actions as the run form's
@@ -496,6 +499,24 @@ class ImageryPage(QWidget):
         heading = hbox(self.mosaics_title, self.storage_badge)
         heading.setStretch(0, 1)
         layout.addLayout(heading)
+        # Searched and ordered on the server: an account can hold more collections than are loaded
+        self.mosaic_search = QLineEdit(page)
+        self.mosaic_search.setPlaceholderText("Find by name")
+        self.mosaic_search.setToolTip("Find a collection by its name or the file name of one of its images")
+        self.mosaic_search.setClearButtonEnabled(True)
+        self.mosaic_search.addAction(icons.icon("search", tokens()["text2"], 16),
+                                     QLineEdit.ActionPosition.LeadingPosition)
+        self._mosaic_debounce = QTimer(self)
+        self._mosaic_debounce.setSingleShot(True)
+        self._mosaic_debounce.setInterval(config.PROCESSINGS_SEARCH_DEBOUNCE_MS)
+        self._mosaic_debounce.timeout.connect(
+            guarded(lambda: self.mosaicQueryChanged.emit(self.mosaic_search.text().strip())))
+        self.mosaic_search.textChanged.connect(guarded(lambda _: self._mosaic_typed()))
+        self.mosaic_sort = SortButton(MOSAIC_SORTS, DEFAULT_SORT, compact=True)
+        self.mosaic_sort.changed.connect(guarded(lambda key: self.mosaicSortChanged.emit(key)))
+        find_row = hbox(self.mosaic_search, self.mosaic_sort)
+        find_row.setStretch(0, 1)
+        layout.addLayout(find_row)
         self.mosaic_list = QVBoxLayout()
         self.mosaic_list.setSpacing(8)
         layout.addLayout(self.mosaic_list)
@@ -508,15 +529,32 @@ class ImageryPage(QWidget):
         layout.addStretch(1)
         return page
 
+    def _mosaic_typed(self) -> None:
+        """The search goes to Mapflow once typing pauses; a cleared field shows the full list at once."""
+        if self.mosaic_search.text().strip():
+            self._mosaic_debounce.start()
+        else:
+            self._mosaic_debounce.stop()
+            self.mosaicQueryChanged.emit("")
+
     def set_mosaics(self, mosaics: List[Mosaic], chosen: Optional[str], total: Optional[int] = None,
-                    loading: bool = False, loaded: bool = True, failed: bool = False) -> None:
+                    loading: bool = False, loaded: bool = True, failed: bool = False, query: str = "") -> None:
         """The collections loaded so far, of `total` in the account: "Show more" brings the next page.
         With none, the title says why: still loading, didn't load, or (only after a successful answer) none yet.
         Cards already drawn stay: a new page only adds its own, and nothing is redrawn while it loads.
         Redrawing hundreds of cards on every page (and on every refresh) made the list stutter."""
         total = len(mosaics) if total is None else max(total, len(mosaics))
-        self.mosaics_title.setText(f"Collections · {total:,}" if mosaics else
-                                   empty_list_text("collections", "No collections yet", loaded, loading, failed))
+        if query:
+            if mosaics:
+                title = f"Matching “{query}” · {total:,}"
+            elif loading:
+                title = "Searching…"
+            else:
+                title = "The search didn't work" if failed else f"No collection matches “{query}”"
+        else:
+            title = f"Collections · {total:,}" if mosaics else \
+                empty_list_text("collections", "No collections yet", loaded, loading, failed)
+        self.mosaics_title.setText(title)
         keys = [_mosaic_key(m, chosen) for m in mosaics]
         drawn = self._mosaic_keys
         if [k[0] for k in keys[:len(drawn)]] != [k[0] for k in drawn]:

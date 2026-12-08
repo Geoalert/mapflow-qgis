@@ -3183,6 +3183,63 @@ def check_custom_models(iface, controller, state):
         controller.custom_setup()
 
 
+def check_mosaic_find_and_sort(iface, plugin, state):
+    """spec/002_C § GET /rasters/mosaic/page › Plugin behaviour: the My imagery tab finds collections by name on the
+    server (`name_contains`, once typing pauses) and orders them (`sort`, `order`). Both are a list of the tab's own:
+    the listing stays newest first. Clearing the field in the newest-first order shows the listing again.
+    Everything the function changes is restored."""
+    imagery = plugin.services[3]
+    page = plugin.dock.content.imagery
+
+    def pages():
+        return list(getattr(state, "mosaic_pages", []))
+
+    def titles():
+        return page.mosaics_title.full_text()
+
+    listing = [m.id for m in imagery.mosaics]
+    try:
+        check(page.mosaic_search.placeholderText() == "Find by name" and page.mosaic_sort.key == "newest",
+              "MY IMAGERY: the tab has Find by name and a Sort button set to Newest first")
+        before = len(pages())
+        page.mosaic_search.setText("beir")
+        check(wait_until(lambda: imagery.view_query == "beir" and not imagery.view_loading, 5),
+              "MY IMAGERY: the search goes out once typing pauses")
+        asked = pages()[before:]
+        check(asked and asked[-1].get("name_contains") == "beir" and asked[-1].get("sort") == "created_at"
+              and asked[-1].get("order") == "desc", f"MY IMAGERY: …with name_contains, newest first ({asked[-1:]})")
+        found = [m.name for m in imagery.view]
+        check([m.id for m in imagery.view] == ["m-2"], f"MY IMAGERY: Beirut is found ({found})")
+        check(wait_until(lambda: titles().startswith("Matching “beir” · 1"), 3), f"MY IMAGERY: title ({titles()})")
+        check([m.id for m in imagery.mosaics] == listing, "MY IMAGERY: the listing stays as it was")
+        page.mosaic_search.setText("no such collection")
+        check(wait_until(lambda: imagery.view_query == "no such collection" and not imagery.view_loading, 5)
+              and wait_until(lambda: titles() == "No collection matches “no such collection”", 3),
+              f"MY IMAGERY: a search with no match says so ({titles()})")
+        page.mosaic_search.clear()
+        check(wait_until(lambda: not imagery.viewing, 3) and wait_until(lambda: titles().startswith("Collections"), 3),
+              f"MY IMAGERY: a cleared field shows the full list at once ({titles()})")
+
+        before = len(pages())
+        page.mosaic_sort.actions_by_key["name"].trigger()
+        check(wait_until(lambda: imagery.viewing and not imagery.view_loading and imagery.view, 5),
+              "MY IMAGERY: Name A–Z is chosen")
+        asked = pages()[before:]
+        check(asked and asked[-1].get("sort") == "name" and asked[-1].get("order") == "asc"
+              and "name_contains" not in asked[-1], f"MY IMAGERY: …it asks for sort=name&order=asc ({asked[-1:]})")
+        names = [m.name.lower() for m in imagery.view]
+        check(names == sorted(names), f"MY IMAGERY: …and lists them by name ({names})")
+        check([m.id for m in imagery.mosaics] == listing, "MY IMAGERY: the listing stays newest first")
+        page.mosaic_sort.actions_by_key["largest"].trigger()
+        check(wait_until(lambda: not imagery.view_loading and imagery.view_sort.key == "largest", 5)
+              and imagery.view[0].id == "m-1", "MY IMAGERY: Largest first puts the largest collection on top")
+    finally:
+        page.mosaic_search.clear()
+        page.mosaic_sort.actions_by_key["newest"].trigger()
+        wait_until(lambda: not imagery.viewing and not imagery.view_loading, 5)
+        check(not imagery.viewing, "MY IMAGERY: (restored to the full list, newest first)")
+
+
 def check_opened_card(iface, content, controller, processings, state):
     """spec/002_B § Plugin behaviour, spec/005 § Failed requests: the card that "Show" fetched by id is kept
     current: after Restart, Rename and a poll answer it shows the new status and name, and a second Restart is not
@@ -7755,6 +7812,7 @@ def main():
     finally:
         controller._confirm_delete = saved_confirm
         controller.draft.imagery = imagery_kept
+    check_mosaic_find_and_sort(iface, plugin, state)
     check_rename_collection(iface, plugin, state, picker)
     check_download_image(iface, plugin, state, picker)
     state.list_uploads = False

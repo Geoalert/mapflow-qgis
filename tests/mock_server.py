@@ -616,6 +616,13 @@ class Handler(BaseHTTPRequestHandler):
             if needle:
                 every = [m for m in every if needle in m["name"].lower()
                          or any(needle in n.lower() for n in self._image_names(m["id"]))]
+            # Sorted as asked; the order of the fixtures is newest first
+            if query.get("sort") == "name":
+                every.sort(key=lambda m: m["name"].lower(), reverse=query.get("order") == "desc")
+            elif query.get("sort") == "size_in_bytes":
+                every.sort(key=lambda m: m.get("sizeInBytes") or 0, reverse=query.get("order") != "asc")
+            elif query.get("order") == "asc":
+                every.reverse()
             offset, limit = int(query.get("offset") or 0), int(query.get("limit") or 50)
             with self.state.lock:
                 self.state.mosaic_pages = getattr(self.state, "mosaic_pages", []) + [query]

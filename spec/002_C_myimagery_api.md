@@ -46,6 +46,12 @@ Each item is the same mosaic object as the other endpoints return, with `status_
 - **Search is server-side**: the collection search sends `name_contains`, so it finds collections
   beyond the loaded pages and by the names of their images. A search is a separate listing with its
   own pages; clearing it returns to the full listing.
+- The My imagery tab has a **Find by name** field (sent as `name_contains` once typing pauses for 400 ms)
+  and a **Sort** button: Newest first (`created_at desc`, the default), Oldest first (`created_at asc`),
+  Name A–Z (`name asc`) and Largest first (`size_in_bytes desc`). A search or an order other than Newest
+  first is a listing of the tab's own, with its own pages, title ("Matching “…” · N") and "Show more"; the
+  full listing stays newest first, so the Start tab and the default collection don't change. The order is
+  not stored between sessions.
 - A collection the plugin needs but hasn't listed (the imagery of a processing run again, a chosen
   collection that scrolled off) is fetched by id with `GET /rasters/mosaic/{id}`; a `404` there means it
   was deleted.
