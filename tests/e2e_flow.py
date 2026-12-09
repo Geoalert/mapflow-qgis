@@ -3057,6 +3057,22 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
         in_home.set_projects([ProjectModel(id="project-3", name="Pier")], 1)
         check([p.id for p in in_home.projects] == ["project-3"], "MOVE: a processing in Home isn't offered Home")
 
+        # More projects than a page: "Show more" asks for the next one, and the choice stays chosen
+        paged = MoveDialog("Alpha survey", "project-1")
+        first = [ProjectModel(id=f"project-p{n}", name=f"Site {n}") for n in range(3)]
+        paged.set_projects(first, 5)
+        paged.list.setCurrentRow(1)
+        offsets = []
+        paged.moreRequested.connect(offsets.append)
+        note = paged.note.text.text()
+        check(paged.more_button.isVisibleTo(paged) and "3 of 5" in paged.more_button.text()
+              and "show more" in note.lower(), f"MOVE: “Show more” while Mapflow has more ({note})")
+        paged.more_button.click()
+        check(offsets == [3], f"MOVE: …it asks for the next page ({offsets})")
+        paged.set_projects([ProjectModel(id=f"project-p{n}", name=f"Site {n}") for n in range(3, 5)], 5, append=True)
+        check(len(paged.projects) == 5 and not paged.more_button.isVisibleTo(paged)
+              and paged.chosen().id == "project-p1", "MOVE: …adds it below, and the project chosen stays chosen")
+
         class Fake:
             made = []
 
@@ -3065,6 +3081,13 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
                 Fake.home = home
                 self.search = type("Field", (), {"text": staticmethod(lambda: "")})()
                 self.queryChanged = type("Signal", (), {"connect": staticmethod(lambda slot: None)})()
+                self.moreRequested = type("Signal", (), {"connect": staticmethod(lambda slot: None)})()
+
+            def stop(self):
+                Fake.stopped = True
+
+            def deleteLater(self):
+                Fake.deleted = True
 
             def set_projects(self, projects, total):
                 Fake.listed = [p.id for p in projects]
@@ -3089,6 +3112,8 @@ def check_sort_and_move_processings(iface, content, controller, processings, sta
                   f"MOVE: PUT /processings/{{id}} carries the chosen project and keeps the name ({body})")
             check(Fake.made == [("Alpha survey", "project-1")], "MOVE: the dialog leaves out the open project")
             check(Fake.home is not None and Fake.home.is_default, "MOVE: the dialog is given Home")
+            check(getattr(Fake, "stopped", False) and getattr(Fake, "deleted", False),
+                  "MOVE: the closed dialog stops its search timer and is deleted")
             check(wait_until(lambda: all(p.id != "sort-a" for p in processings.items), 5),
                   "MOVE: the moved processing leaves the open project's list")
             told = [text for _level, text in iface.bar.messages[before:]]

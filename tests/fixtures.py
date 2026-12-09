@@ -39,12 +39,12 @@ ARCGIS = {"id": "dp-2", "name": "arcgis", "displayName": "ArcGIS World Imagery",
 # production answer of December 2026: a "[custom]" tag in the name, the display name may differ, the zoom range in
 # `requirements`)
 CUSTOM_SOLAR = {"id": "wd-custom-solar", "name": "[custom] Solar farms", "displayName": "[custom] Solar farms v2",
-                "description": "Solar farm outlines for the client's region", "kind": "custom",
+                "description": "Solar farm outlines (a test model)", "kind": "custom",
                 "created": "2026-10-02T09:00:00Z", "pricePerSqKm": 12,
                 "blocks": [block("segmentation", "", 0, False), block("simplification", "Simplification", 0, True)],
                 "requirements": {"version": 1, "sources": {
                     "xyz": {"recommended": {"min_zoom": 19, "max_zoom": 20}, "required": {"min_zoom": 18}}}}}
-CUSTOM_ROOFS = {"id": "wd-custom-roofs", "name": "[custom] Roofs Haifa", "description": "", "kind": "custom",
+CUSTOM_ROOFS = {"id": "wd-custom-roofs", "name": "[custom] Roofs test site", "description": "", "kind": "custom",
                 "created": "2026-11-20T09:00:00Z", "pricePerSqKm": 0,
                 "blocks": [block("segmentation", "", 59, False)]}
 LAB_POOLS = {"id": "wd-lab-pools", "name": "Swimming pools", "description": "Custom model: swimming pools.",

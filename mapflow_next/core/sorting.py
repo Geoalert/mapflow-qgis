@@ -15,7 +15,7 @@ DEFAULT_SORT = NEWEST
 
 @dataclass(frozen=True)
 class SortOrder:
-    key: str                # kept in the settings
+    key: str                # the menu item's id (the order is not stored: spec/003)
     label: str              # the menu item
     sort_by: str            # Mapflow's sortBy
     sort_order: str         # ASC | DESC
@@ -48,7 +48,7 @@ MOSAIC_SORTS: Tuple[SortOrder, ...] = (
 
 
 def find(orders: Sequence[SortOrder], key: Optional[str]) -> SortOrder:
-    """The order with this key; an unknown or missing key (an older setting) is the default, newest first."""
+    """The order with this key; an unknown or missing key is the default, newest first."""
     return next((o for o in orders if o.key == key), orders[0])
 
 

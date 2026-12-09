@@ -94,13 +94,18 @@ CUSTOM_CATEGORY = "custom"
 _CUSTOM_MARK = re.compile(r"^\s*\[\s*custom\s*\]\s*", re.IGNORECASE)
 
 
+def plain(text: str) -> str:
+    """A label without the leading emoji the API puts on model names."""
+    text = (text or "").strip()
+    while text and not text[0].isalnum() and text[0] not in "[(":
+        text = text[1:].lstrip()
+    return text
+
+
 def model_title(model: Model) -> str:
     """A model's name for people: its display name (or name) without the leading emoji and the "[custom]" tag
     the API puts there. The section the card is in already says it is custom."""
-    text = (model.display_name or model.name or "").strip()
-    while text and not text[0].isalnum() and text[0] not in "[(":
-        text = text[1:].lstrip()
-    return _CUSTOM_MARK.sub("", text).strip() or model.name
+    return _CUSTOM_MARK.sub("", plain(model.display_name or model.name)).strip() or model.name
 
 
 def account_scenario(model: Model) -> Scenario:
@@ -137,7 +142,7 @@ class Catalogue:
         if [(s.id, s.title, s.short, s.price_short, s.best_short) for s in held] == \
                 [(s.id, s.title, s.short, s.price_short, s.best_short) for s in fresh]:
             return False
-        self.scenarios = fresh + [s for s in self.scenarios if not s.account]
+        self.scenarios = [s for s in self.scenarios if not s.account] + fresh     # after Mapflow's in "All"
         self._by_id = {s.id: s for s in self.scenarios}
         return True
 
@@ -152,7 +157,8 @@ class Catalogue:
     def in_category(self, category: str) -> List[Scenario]:
         if category == "all":
             return list(self.scenarios)
-        return [s for s in self.scenarios if category in s.categories]
+        # The account's own cards lead their section ("Custom models")
+        return sorted((s for s in self.scenarios if category in s.categories), key=lambda s: not s.account)
 
     def search(self, query: str) -> List[Scenario]:
         return [s for s in self.scenarios if s.matches(query)]
@@ -179,7 +185,9 @@ def resolve(scenario: Scenario, models: List[Model]) -> Resolution:
     if scenario.model_id:
         model = next((m for m in models if m.id == scenario.model_id), None)
     else:
-        model = match_model(models, rule) if rule else None
+        # Mapflow's scenarios match Mapflow's models by keyword: an account's custom model named "Forest" must not
+        # take the place of "Forest and trees" (it has its own card, matched by id above)
+        model = match_model([m for m in models if not m.is_custom], rule) if rule else None
     wanted = [normalize(k) for k in scenario.apply.get("options", [])]
     chosen, matched = [], set()
     if model:
@@ -202,7 +210,7 @@ def scenario_for_model(catalogue: Catalogue, model: Model, options: List[str]) -
                 return scenario                 # the model's own card
             continue
         rule = scenario.apply.get("model")
-        if not rule or match_model([model], rule) is None:
+        if not rule or model.is_custom or match_model([model], rule) is None:
             continue
         res = resolve(scenario, [model])
         score = 10 - abs(len(set(res.options) ^ set(options)))

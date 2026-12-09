@@ -83,6 +83,8 @@ class Imagery(QObject):
         self.view_loading = False
         self.view_failed = False
         self._view_id = 0
+        self._view_refresh_due = False          # the listing changed while a page of the view was loading
+        self._view_key: Optional[tuple] = ("", MOSAIC_SORTS[0].key)   # the search and order asked for last
         self._downloads: Set[str] = set()       # ids of the images being downloaded
         self._download_epoch = 0                # moves when the downloads stop: an answer of an older one is dropped
 
@@ -305,10 +307,12 @@ class Imagery(QObject):
     def set_view(self, query: Optional[str] = None, sort: Optional[SortOrder] = None) -> None:
         """Search the tab's collections by name (or an image's file name) and/or order them: asked of the server
         from the first page. An empty query in the newest-first order is the listing again."""
-        if query is not None:
-            self.view_query = query.strip()
-        if sort is not None:
-            self.view_sort = sort
+        new_query = self.view_query if query is None else query.strip()
+        new_sort = self.view_sort if sort is None else sort
+        if (new_query, new_sort.key) == self._view_key and not self.view_failed:
+            return                                  # a trailing space, or the same order again: the pages stay
+        self.view_query, self.view_sort = new_query, new_sort
+        self._view_key = (new_query, new_sort.key)
         self._load_view("new")
 
     def load_more_view(self) -> None:
@@ -318,6 +322,10 @@ class Imagery(QObject):
     def _load_view(self, mode: str) -> None:
         """`mode`: "new" (a new search or order: the first page), "more" (the next page) or "refresh" (as many
         as are shown, again, after the listing changed)."""
+        if mode == "refresh" and self.view_loading:
+            self._view_refresh_due = True           # after the page on its way: a "Show more" click isn't lost
+            return
+        self._view_refresh_due = False
         self._view_id += 1
         request = self._view_id
         if not self.viewing:
@@ -346,6 +354,7 @@ class Imagery(QObject):
                 self.view = fresh
                 self.view_total = max(total, len(self.view))
             self.mosaicViewChanged.emit()
+            self._refresh_view_if_due()
 
         def failed(error: ApiError) -> None:
             if request != self._view_id:
@@ -354,7 +363,12 @@ class Imagery(QObject):
             self.mosaicViewChanged.emit()
             if error.kind != "auth" and mode != "refresh":     # the listing's own refresh tells its failures
                 self.notice.emit(f"Collections didn't load: {error.message}")
+            self._refresh_view_if_due()
         self.api.mosaic_page(offset, limit, self.view_query, done, failed, sort=self.view_sort)
+
+    def _refresh_view_if_due(self) -> None:
+        if self._view_refresh_due:
+            self._load_view("refresh")
 
     @property
     def has_more_found(self) -> bool:
@@ -462,6 +476,8 @@ class Imagery(QObject):
         self._found_id += 1
         self._view_id += 1
         self.view_loading = False
+        self._view_refresh_due = False
+        self._view_key = None                   # what was on its way is dropped: the same ask goes out again
         self._downloads.clear()
         self._download_epoch += 1
         self._forget_failures()
@@ -483,6 +499,7 @@ class Imagery(QObject):
         self.mosaics, self.mosaics_total, self._mosaics_at = [], 0, 0.0
         self.found, self.found_query, self.found_total = [], "", 0
         self.view, self.view_query, self.view_total, self.view_failed = [], "", 0, False
+        self._view_key = None
         self._known.clear()
         self.images.clear()
         self._forget_failures()

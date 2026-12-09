@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 import json
+from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from qgis.PyQt.QtCore import QObject, QTimer, QUrl
@@ -198,9 +199,9 @@ class Controller(QObject):
         imagery_page.showMosaic.connect(self.show_mosaic)
         imagery_page.moreMosaics.connect(guarded(lambda: self.imagery.load_more_view() if self.imagery.viewing
                                                  else self.imagery.load_more_mosaics()))
-        imagery_page.mosaicQueryChanged.connect(guarded(lambda query: self.imagery.set_view(query=query)))
+        imagery_page.mosaicQueryChanged.connect(guarded(lambda query: self._mosaic_view(query=query)))
         imagery_page.mosaicSortChanged.connect(
-            guarded(lambda key: self.imagery.set_view(sort=find_sort(MOSAIC_SORTS, key))))
+            guarded(lambda key: self._mosaic_view(sort=find_sort(MOSAIC_SORTS, key))))
         imagery_page.uploadRequested.connect(guarded(lambda *_: self.upload()))
         imagery_page.layerUploadRequested.connect(self.upload_layers)
         imagery_page.geotiff_layers = lambda: [(layer.id(), layer.name()) for layer in rasters.geotiff_layers()]
@@ -349,6 +350,7 @@ class Controller(QObject):
             search.blockSignals(True)
             search.clear()
             search.blockSignals(False)
+            self.content.imagery.stop_search_timer()        # a pause in typing must not search for nobody
             # The next account has its own custom models: the cards of this one leave the gallery
             if self.catalogue.set_account_models([]) and self.gallery is not None:
                 self.gallery.reload()
@@ -702,13 +704,24 @@ class Controller(QObject):
 
     # ---------- scenarios ----------
 
+    def _mosaic_view(self, query=None, sort=None) -> None:
+        """My imagery's Find by name and Sort. Signed out, the order is kept for the next sign-in and nothing is
+        asked of Mapflow."""
+        if self.session.state == SIGNED_IN:
+            self.imagery.set_view(query=query, sort=sort)
+        elif sort is not None:
+            self.imagery.view_sort = sort
+
     def _models(self, project) -> list:
         """The models the run form offers: the project's, then the account's custom models (`kind: custom` in
         /user/status) that the project doesn't list. Mapflow connects those to the account, not to one project."""
-        models = list(project.models) if project else []
         status = self.session.status
+        custom = {m.id: m for m in (status.custom_models if status else [])}
+        # A custom model the project lists too keeps the project's prices and options, and is named as the account's
+        models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
+                  if m.id in custom else m for m in (project.models if project else [])]
         known = {m.id for m in models}
-        models += [m for m in (status.custom_models if status else []) if m.id not in known]
+        models += [m for m in custom.values() if m.id not in known]
         return models
 
     def _model(self, project, model_id: str):
@@ -1781,14 +1794,14 @@ class Controller(QObject):
             return
         dialog = MoveDialog(processing.name, project.id, self.iface.mainWindow(), home=self.session.default_project)
 
-        def load(query: str) -> None:
+        def load(query: str, offset: int = 0) -> None:
             if self._move_request:
                 self.api.abort(self._move_request)
 
             def done(projects, total) -> None:
                 self._move_request = 0
                 if dialog.search.text().strip() == query:
-                    dialog.set_projects(projects, total)
+                    dialog.set_projects(projects, total, append=offset > 0)
 
             def failed(error) -> None:
                 self._move_request = 0
@@ -1796,15 +1809,18 @@ class Controller(QObject):
                     dialog.set_failed(error.message)
 
             self._move_request = self.api.projects_page(self.session.email, done, failed, query=query,
-                                                        limit=config.PROJECTS_PAGE_SIZE)
+                                                        offset=offset, limit=config.PROJECTS_PAGE_SIZE)
 
         dialog.queryChanged.connect(guarded(load))
+        dialog.moreRequested.connect(guarded(lambda offset: load(dialog.search.text().strip(), offset)))
         load("")
         accepted = dialog.exec()
+        dialog.stop()
         if self._move_request:
             self.api.abort(self._move_request)
             self._move_request = 0
         target = dialog.chosen() if accepted else None
+        dialog.deleteLater()
         if target is None:
             return
 

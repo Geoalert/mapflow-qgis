@@ -12,7 +12,8 @@ Submit a processing job. Body includes geometry and processing params.
 
 ### `POST /projects/{project_id}/processings/v2/page`
 One page of a project's processings. Body: `limit`, `offset`, `sortBy`, `sortOrder`, and `terms` (a name
-search applied on the server).
+search applied on the server). `sortBy`: `CREATED`, `NAME`, `STATUS`, `PROGRESS`, `COST`, `AREA` and others
+(the values the 3.x plugin sends); `sortOrder`: `ASC` | `DESC`.
 
 ### `GET /processings/{id}/v2`
 One processing.
@@ -23,7 +24,8 @@ Update processing name/description.
 ### `PUT /processings/{id}`
 Link a processing to another project of the user. Body: `projectId`, and the processing's `name` and
 `description` as they are (the endpoint updates those fields too; sending them keeps them whatever the server
-does with absent fields). There is no `v2` variant of this field.
+does with absent fields). There is no `v2` variant of this field. The API reference's example body has
+the same three fields.
 
 ### `POST /processings/{id}/restart/v2`
 Restart the failed and cancelled AOIs of a processing. The backend accepts it for a processing that is
@@ -51,7 +53,9 @@ The processing's area. "Run again" and "Download the area" read it.
   itself. Any other order is a listing of its own, like a search, with its own pages: the full listing stays
   loaded and newest first, because the Start tab, the notices and the merge of a refreshed page read it so.
   With a search on, the matches come in the order chosen. The order holds while QGIS runs, across projects,
-  and is not stored (`003_local_storage.md`).
+  and is not stored (`003_local_storage.md`). A refresh asks for as many rows as are shown, up to the API's
+  page limit; beyond it, in an order other than by date, a processing added or renamed into the refreshed
+  window can shift one row past it, so "Show more" may skip it until the next refresh (offset paging).
 - It is polled **every 6 seconds while a processing on the loaded pages is not final**, and again 6
   seconds after a refresh that failed for a transient reason (`005_interactions.md` § Failed requests).
   Not otherwise.
@@ -66,7 +70,8 @@ The processing's area. "Run again" and "Download the area" read it.
 - **Restart** is offered for a failed or a cancelled processing, to every role that may run one.
 - **Move to another project…** is offered to the roles that may rename and delete a processing (maintainer,
   owner). The dialog lists the user's other projects in which they may run processings (`POST /projects/page`,
-  searched by name), never the open one. Once Mapflow has moved it (`PUT /processings/{id}`), the processing
+  searched by name, with "Show more"), never the open one. Home (the default project) comes first, as
+  "Home · no project". Once Mapflow has moved it (`PUT /processings/{id}`), the processing
   leaves the open project's lists at once, as a deleted one does, and the message bar offers to open the project
   it went to. Its layers on the map stay.
 

@@ -12,7 +12,8 @@ Create a new project.
 Get project details. Response includes `billingType`, `workflowDefs`, `shareProject`.
 
 ### `POST /projects/page`
-List projects with pagination.
+List projects with pagination. Body: `limit`, `offset`, `filter` (name), `sortBy`: `CREATED` | `UPDATED` |
+`NAME` (the values the 3.x plugin sends), `sortOrder`: `ASC` | `DESC`.
 
 ### `PUT /projects/{id}`
 Update project name/settings.

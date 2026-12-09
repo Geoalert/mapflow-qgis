@@ -787,6 +787,43 @@ def _network():
         server.shutdown()
 
 
+@step("the Sort menu, the Move dialog and the gallery reload on Qt 6")
+def _sort_move_gallery():
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.ui.gallery import GalleryDialog
+    from mapflow_next.ui.move_dialog import MoveDialog
+    from mapflow_next.ui.widgets import SortButton
+    button = SortButton(MOSAIC_SORTS, "newest")
+    changed = recorder(button.changed)
+    button.actions_by_key["largest"].trigger()
+    spin()
+    checked = [a.text() for a in button.menu().actions() if a.isChecked()]
+    check(changed == [("largest",)] and button.key == "largest" and checked == ["Largest first"],
+          f"a Sort menu item triggers on Qt 6 and is the one checked ({changed}, {checked})")
+    home = Project.from_api(dict(fixtures.PROJECT, id="home", isDefault=True), "me@example.com")
+    other = Project.from_api(dict(fixtures.PROJECT, id="p2", name="Harbor", isDefault=False), "me@example.com")
+    dialog = MoveDialog("Roofs", "p9", home=home)
+    more = recorder(dialog.moreRequested)
+    dialog.set_projects([other], 3)
+    dialog.list.setCurrentRow(1)
+    dialog.more_button.click()
+    spin()
+    check(dialog.list.item(0).text().startswith("Home") and dialog.chosen().id == "p2" and more == [(1,)],
+          f"the Move dialog lists Home first, chooses a project and asks for more on Qt 6 ({more})")
+    dialog.stop()
+    dialog.deleteLater()
+    from mapflow_next.core.models import Model
+    gallery = GalleryDialog(catalogue, LINKS)
+    catalogue.set_account_models([Model.from_api(fixtures.CUSTOM_SOLAR)])
+    try:
+        gallery.reload()
+        spin()
+        check("model:wd-custom-solar" in gallery.pictures, "the gallery reloads with a custom model's card on Qt 6")
+    finally:
+        catalogue.set_account_models([])
+        gallery.deleteLater()
+
+
 passed = sum(results)
 print(f"\n{passed}/{len(results)} checks passed on Qt 6")
 sys.exit(0 if passed == len(results) else 1)

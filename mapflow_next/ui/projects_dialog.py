@@ -15,7 +15,7 @@ from ..core.sorting import DEFAULT_SORT, PROJECT_SORTS, arrange, find
 from . import icons
 from .theme import stylesheet, tokens
 from .widgets import (Callout, ElidedLabel, FocusRing, Pill, SortButton, button, clear_layout, event_pos, label, link,
-                      menu_action, tool)
+                      hbox, menu_action, tool)
 from ..core.guard import guarded
 
 GAP = 14
@@ -31,14 +31,6 @@ def _stat(icon_name: str, text: str, ink: str) -> QHBoxLayout:
     picture.setPixmap(icons.pixmap(icon_name, ink, 13))
     row.addWidget(picture)
     row.addWidget(label(text, "meta"))
-    return row
-
-
-def hbox_of(field: QWidget, side: QWidget) -> QHBoxLayout:
-    row = QHBoxLayout()
-    row.setSpacing(8)
-    row.addWidget(field, 1)
-    row.addWidget(side)
     return row
 
 
@@ -222,7 +214,7 @@ class ProjectsDialog(QDialog):
         self.search.textChanged.connect(guarded(lambda *_: self._debounce.start()))
         self.sort_button = SortButton(PROJECT_SORTS, DEFAULT_SORT)
         self.sort_button.changed.connect(guarded(self._sort_chosen))
-        outer.addLayout(hbox_of(self.search, self.sort_button))
+        outer.addLayout(hbox(self.search, self.sort_button))
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)

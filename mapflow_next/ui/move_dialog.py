@@ -19,12 +19,15 @@ class MoveDialog(QDialog):
     """The user's projects, searched by name on the server, newest first. The open project is left out, and so
     are the projects where the user can't run processings (read only): Mapflow would refuse the move."""
     queryChanged = pyqtSignal(str)
+    moreRequested = pyqtSignal(int)             # the offset of the next page, for the search that is on
 
     def __init__(self, processing_name: str, current_project_id: str, parent=None, home: Optional[Project] = None):
         super().__init__(parent)
         self.current_project_id = current_project_id
         self.home = home                        # the default project: offered first as Home, outside any project
         self.projects: List[Project] = []
+        self.loaded: List[Project] = []         # as Mapflow listed them, page after page
+        self.total = 0
         self.setObjectName("mfRoot")
         self.setWindowTitle("Move processing")
         self.setStyleSheet(stylesheet())
@@ -49,6 +52,10 @@ class MoveDialog(QDialog):
         self.list.itemSelectionChanged.connect(guarded(self._selection))
         self.list.itemDoubleClicked.connect(guarded(lambda *_: self.accept() if self.chosen() else None))
         layout.addWidget(self.list, 1)
+        self.more_button = button("Show more", "outline")
+        self.more_button.clicked.connect(guarded(self._more))
+        self.more_button.setVisible(False)
+        layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignHCenter)
         self.note = Callout("info", "Loading projects…")
         layout.addWidget(self.note)
         buttons = QHBoxLayout()
@@ -64,11 +71,19 @@ class MoveDialog(QDialog):
         layout.addLayout(buttons)
         self.search.setFocus()
 
-    def set_projects(self, projects: List[Project], total: int) -> None:
-        """One page of the answer: the projects a processing can move to, and a line when more match."""
+    def set_projects(self, projects: List[Project], total: int, append: bool = False) -> None:
+        """A page of the answer (the first, or the next with `append`): the projects a processing can move to,
+        and "Show more" while Mapflow has more."""
+        chosen = self.chosen()
+        if append:
+            known = {p.id for p in self.loaded}
+            self.loaded += [p for p in projects if p.id not in known]
+        else:
+            self.loaded = list(projects)
+        self.total = max(total, len(self.loaded))
         query = self.search.text().strip()
-        home = self.home or next((p for p in projects if p.is_default), None)
-        listed = [p for p in projects if not p.is_default]
+        home = self.home or next((p for p in self.loaded if p.is_default), None)
+        listed = [p for p in self.loaded if not p.is_default]
         if home is not None and (not query or query.lower() in HOME.lower()):
             listed.insert(0, home)              # Home first, as in Mapflow Web, whatever the search's page holds
         self.projects = [p for p in listed if p.id != self.current_project_id and p.role.can_run]
@@ -80,17 +95,33 @@ class MoveDialog(QDialog):
             item.setData(PROJECT_ID, project.id)
             item.setToolTip(HOME_DESCRIPTION if project.is_default else project.description or project.name)
             self.list.addItem(item)
-        if not self.projects:
+            if chosen is not None and project.id == chosen.id:
+                self.list.setCurrentItem(item)
+        more = self.total > len(self.loaded)
+        self.more_button.setVisible(more)
+        self.more_button.setEnabled(True)
+        self.more_button.setText(f"Show more · {len(self.loaded):,} of {self.total:,}")
+        if not self.projects and not more:
             self.note.set("info", f"No other project matches “{query}”." if query else
                           "You have no other project to move it to. Create one in the Projects window.")
-        elif total > len(projects):
-            self.note.set("info", f"The newest {len(projects)} of {total:,} projects. Type a name to find another.")
+        elif more:
+            self.note.set("info", "Not all projects are listed yet: show more, or type a name to find one.")
         else:
             self.note.set("info", "")
         self._selection()
 
+    def stop(self) -> None:
+        """Closed: a pause in typing no longer asks for projects."""
+        self._debounce.stop()
+
+    def _more(self) -> None:
+        self.more_button.setEnabled(False)
+        self.more_button.setText("Loading…")
+        self.moreRequested.emit(len(self.loaded))
+
     def set_failed(self, message: str) -> None:
-        self.projects = []
+        self.projects, self.loaded, self.total = [], [], 0
+        self.more_button.setVisible(False)
         self.list.clear()
         self.note.set("warn", f"Projects didn't load: {message}")
         self._selection()

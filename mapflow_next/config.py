@@ -36,6 +36,7 @@ STATUS_INTERVAL_MS = 5_000        # balance and limits, while the Mapflow panel 
 STATUS_IDLE_INTERVAL_MS = 60_000  # …and while it is closed
 COST_DEBOUNCE_MS = 400            # wait for the form to settle before asking /cost
 PROCESSINGS_SEARCH_DEBOUNCE_MS = 400   # wait for typing to pause before the search goes to the server
+MOSAICS_SEARCH_DEBOUNCE_MS = 400       # the same for Find by name in My imagery
 TIMEOUT_S = 30
 RESULT_TIMEOUT_S = 600
 # An upload may be silent for an hour: the timer restarts while bytes move, so a slow, healthy one is not cut

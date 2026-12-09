@@ -2817,12 +2817,12 @@ def test_each_custom_model_is_a_card_in_the_custom_section_and_sets_its_own_mode
     from mapflow_next.core.scenarios import account_scenario, model_title
     from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR
     solar, roofs = Model.from_api(CUSTOM_SOLAR), Model.from_api(CUSTOM_ROOFS)
-    assert model_title(solar) == "Solar farms v2" and model_title(roofs) == "Roofs Haifa"
+    assert model_title(solar) == "Solar farms v2" and model_title(roofs) == "Roofs test site"
     card = account_scenario(solar)
     assert card.id == "model:wd-custom-solar" and card.categories == ["custom"] and card.account
     assert not card.custom                      # usable at once: no "On request"
     assert card.sets_model and card.zoom == 19 and card.best_short == "zoom 19"
-    assert card.price_short == "12 cr/km² + imagery" and card.short == "Solar farm outlines for the client's region"
+    assert card.price_short == "12 cr/km² + imagery" and card.short == "Solar farm outlines (a test model)"
     assert account_scenario(roofs).price_short == "Price in the run form"
     assert account_scenario(roofs).zoom is None
     # Resolved by id, never by keywords: a project model with a similar name is not it
@@ -2857,3 +2857,76 @@ def test_the_default_project_is_called_home():
     other = Project.from_api(dict(PROJECT, isDefault=False, name=""), me)
     named = Project.from_api(dict(PROJECT, isDefault=False), me)
     assert default.title == "Home" and other.title == "Untitled project" and named.title == PROJECT["name"]
+
+
+def test_mapflow_scenarios_never_take_an_account_custom_model_by_keyword(catalogue):
+    """An account custom model named "Forest" must not replace Mapflow's "Forest and trees" in the stock
+    scenarios, nor stand in for it in a project that lacks it: it has its own card, matched by id."""
+    from .fixtures import CUSTOM_SOLAR
+    mine = Model.from_api(dict(CUSTOM_SOLAR, id="wd-my-forest", name="Forest", displayName="Forest"))
+    with_forest = [Model.from_api(BUILDINGS), Model.from_api(FOREST), mine]
+    for scenario_id in ("forest", "veg-height", "crowns"):
+        assert resolve(catalogue.get(scenario_id), with_forest).model.id == "wd-forest", scenario_id
+        assert resolve(catalogue.get(scenario_id), [Model.from_api(BUILDINGS), mine]).model is None, scenario_id
+    catalogue.set_account_models([mine])
+    try:
+        assert resolve(catalogue.get("model:wd-my-forest"), with_forest).model.id == "wd-my-forest"
+        assert scenario_for_model(catalogue, mine, []).id == "model:wd-my-forest"
+        assert catalogue.in_category("all")[-1].id == "model:wd-my-forest"     # after Mapflow's in "All"
+        assert catalogue.in_category("custom")[0].id == "model:wd-my-forest"   # first in its own section
+    finally:
+        catalogue.set_account_models([])
+
+
+def test_my_imagery_view_does_not_reload_when_nothing_changed():
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.services.imagery import Imagery
+    asked = []
+
+    class Api:
+        def mosaic_page(self, offset, limit, query, done, failed=None, sort=None):
+            asked.append((offset, limit, query, sort.key))
+            done([], 0, False)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: 0
+
+    imagery = Imagery(Api())
+    imagery.set_view(query="beir")
+    imagery.set_view(query="beir ")                     # a trailing space: the same search
+    imagery.set_view(sort=MOSAIC_SORTS[0])              # the same order
+    assert [a[2] for a in asked] == ["beir"]
+    imagery.set_view(sort=MOSAIC_SORTS[2])
+    assert asked[-1][3] == "name" and len(asked) == 2
+
+
+def test_my_imagery_refresh_waits_for_a_show_more_on_its_way():
+    """The listing's refresh must not drop a "Show more" page of the view: it follows it instead."""
+    from mapflow_next.core.models import Mosaic
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.services.imagery import Imagery
+    pending = []
+
+    class Api:
+        def mosaic_page(self, offset, limit, query, done, failed=None, sort=None):
+            pending.append((offset, limit, done))
+
+        def __getattr__(self, name):
+            return lambda *a, **k: 0
+
+    def mosaic(n):
+        return Mosaic.from_api({"id": f"m{n}", "name": f"M {n}", "created_at": "2026-11-01T00:00:00Z"})
+
+    imagery = Imagery(Api())
+    imagery.set_view(sort=MOSAIC_SORTS[2])
+    offset, limit, done = pending.pop()
+    done([mosaic(n) for n in range(50)], 70, True)
+    imagery.load_more_view()
+    more = pending.pop()
+    assert more[0] == 50
+    imagery._load_view("refresh")                       # the 30-second poll of the listing comes now
+    assert not pending                                  # …and waits
+    more[2]([mosaic(n) for n in range(50, 70)], 70, False)
+    assert len(imagery.view) == 70
+    offset, limit, done = pending.pop()                 # then refreshes all that is shown
+    assert offset == 0 and limit >= 70

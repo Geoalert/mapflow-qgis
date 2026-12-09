@@ -508,7 +508,7 @@ class ImageryPage(QWidget):
                                      QLineEdit.ActionPosition.LeadingPosition)
         self._mosaic_debounce = QTimer(self)
         self._mosaic_debounce.setSingleShot(True)
-        self._mosaic_debounce.setInterval(config.PROCESSINGS_SEARCH_DEBOUNCE_MS)
+        self._mosaic_debounce.setInterval(config.MOSAICS_SEARCH_DEBOUNCE_MS)
         self._mosaic_debounce.timeout.connect(
             guarded(lambda: self.mosaicQueryChanged.emit(self.mosaic_search.text().strip())))
         self.mosaic_search.textChanged.connect(guarded(lambda _: self._mosaic_typed()))
@@ -528,6 +528,9 @@ class ImageryPage(QWidget):
         layout.addWidget(link("Manage collections in Mapflow Web", lambda: self.my_data_url))
         layout.addStretch(1)
         return page
+
+    def stop_search_timer(self) -> None:
+        self._mosaic_debounce.stop()
 
     def _mosaic_typed(self) -> None:
         """The search goes to Mapflow once typing pauses; a cleared field shows the full list at once."""
