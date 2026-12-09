@@ -8280,8 +8280,10 @@ def main():
 
     check(controller.draft.aoi is not None, "SEVERAL SOURCES: the form has an area")
     fresh_groups("wd-change")
-    check(group_titles() == ["before", "after"] and len(run.source_group_rows) == 2,
+    check(group_titles() == ["Before", "After"] and len(run.source_group_rows) == 2,
           f"SEVERAL SOURCES: a model with 2 sources shows 2 groups titled with the labels ({group_titles()})")
+    check(run.imagery_hint.isVisibleTo(run) and run.imagery_hint.text().startswith("Before is the earlier image"),
+          f"…and says Before is the earlier image, After the later one ({run.imagery_hint.text()})")
     check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0,
           "…the 1-source rows and the search link are not shown")
     mine = [group_row(i, "My imagery") for i in range(2)]
@@ -8297,7 +8299,7 @@ def main():
     click_row(0, "Mapbox Satellite")
     pick_zoom(0, "Mapbox Satellite", 17)
     check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
-          and any("Choose imagery for after." in w.text() for w in run.findChildren(QLabel)),
+          and any("Choose imagery for After." in w.text() for w in run.findChildren(QLabel)),
           "…Run is off while one group is empty, and that group says so")
     click_row(1, "Mapbox Satellite")
     pick_zoom(1, "Mapbox Satellite", 17)
@@ -8313,7 +8315,7 @@ def main():
     check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
           and controller.server_cost == controller.cost_details.total == 70
           and "70" in run.cost_value.text()
-          and run.cost_sources.text().splitlines() == ["before: 10 credits", "after: 30 credits",
+          and run.cost_sources.text().splitlines() == ["Before: 10 credits", "After: 30 credits",
                                                        "Processing: 30 credits"],
           f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
           f"{run.cost_sources.text()!r})")
@@ -8348,9 +8350,10 @@ def main():
 
     # titles when a label is null, and a model of 3 sources
     fresh_groups("wd-pair")
-    check(group_titles() == ["Image 1", "Image 2"], f"SEVERAL SOURCES: null labels give {group_titles()}")
+    check(group_titles() == ["Image 1", "Image 2"] and "Before is" not in run.imagery_hint.text(),
+          f"SEVERAL SOURCES: null labels give {group_titles()}, without the Before/After hint")
     fresh_groups("wd-triple")
-    check(group_titles() == ["Image 1", "middle", "Image 3"] and len(run.source_group_rows) == 3,
+    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
           f"…a model of 3 sources shows 3 groups ({group_titles()})")
 
     # back to one source: the form is the 1-source form again

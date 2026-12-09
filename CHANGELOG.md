@@ -1,4 +1,5 @@
 ## 4.1.0
+    - Change detection: the run form titles its images Before and After and says that Before is the earlier one; the gallery card of a model with several images has a "2 images" chip
     - A model the open project doesn't list is added to the project when you run it, as in Mapflow Web; the "not linked to this project" warning is gone
     - Processing form: choose one imagery source for each source of a multi-source model
     - Multi-source processings: the plugin reads the sources of a model and of a processing, sends one imagery per source, shows every source in the processing card and adds the raster layer of each source to the map

@@ -3120,7 +3120,8 @@ def _labelled_draft(labels, **kwargs):
 
 
 @pytest.mark.parametrize("labels,titles", [
-    (["before", "after"], ["before", "after"]),
+    (["before", "after"], ["Before", "After"]),
+    (["AFTER", "t_2020"], ["After", "T 2020"]),
     ([None, None], ["Image 1", "Image 2"]),
     ([None, "", "Third"], ["Image 1", "Image 2", "Third"]),
     ([None] * 4, ["Image 1", "Image 2", "Image 3", "Image 4"]),
@@ -3130,6 +3131,20 @@ def test_source_titles_follow_the_labels(labels, titles):
     assert [model.source_title(i) for i in range(model.source_count)] == titles
     assert [s.title for s in model.sources] == titles
     assert model.source_title(7) == "Image 8"
+
+
+def test_before_after_models_say_so_before_the_run_form():
+    from mapflow_next.core.models import BEFORE_AFTER_HINT, compares_before_after
+    from mapflow_next.core.scenarios import account_scenario
+    change = _labelled_draft(["before", "after"]).model
+    assert change.sources_summary() == "2 images: Before, After" and compares_before_after(change.sources)
+    card = account_scenario(change)
+    assert card.images == "2 images" and card.best.startswith("2 images: Before, After, of the same")
+    plain = _labelled_draft([None, None]).model
+    assert plain.sources_summary() == "2 images: Image 1, Image 2" and not compares_before_after(plain.sources)
+    one = Model.from_api(BUILDINGS)
+    assert one.sources_summary() == "" and account_scenario(one).images == ""
+    assert "earlier" in BEFORE_AFTER_HINT and "later" in BEFORE_AFTER_HINT
 
 
 def test_fit_sources_removes_kinds_a_several_source_model_refuses():
@@ -3216,11 +3231,11 @@ def test_issues_of_a_several_source_draft():
     draft = _labelled_draft(["before", "after"])
     assert texts(draft) == []
     draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
-    assert texts(draft) == ["after: Choose a data provider or a QGIS tile layer."]
+    assert texts(draft) == ["After: Choose a data provider or a QGIS tile layer."]
     draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
-    assert texts(draft) == ["before and after are the same imagery. Choose a different one for each image."]
+    assert texts(draft) == ["Before and After are the same imagery. Choose a different one for each image."]
     draft.extra_imagery = [None]
-    assert texts(draft) == ["Choose imagery for after."]
+    assert texts(draft) == ["Choose imagery for After."]
     # nothing of this for one source
     one = _source_draft(1)
     one.imagery = ImageryChoice.from_mosaic("m", "A")

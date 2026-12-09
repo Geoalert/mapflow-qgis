@@ -21,8 +21,9 @@ from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
-from .core.models import (HOME, BillingType, CatalogImage, CostDetails, Processing,
-                          SourceInfo, StorageLimits, UserStatus, is_linked, offered_models)
+from .core.models import (BEFORE_AFTER_HINT, HOME, BillingType, CatalogImage, CostDetails, Processing,
+                          SourceInfo, StorageLimits, UserStatus, compares_before_after, is_linked,
+                          offered_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
@@ -1498,6 +1499,8 @@ class Controller(QObject):
 
         hint = f"Recommended for this scenario: {scenario.best_short}" if scenario and scenario.best_short else ""
         if self.draft.source_count > 1:
+            if compares_before_after(self.draft.model.sources):
+                hint = " ".join(h for h in (BEFORE_AFTER_HINT, hint) if h)
             run.set_source_groups(self._source_groups(status, credits_billing, offers, issues), hint)
             imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
             imagery_done = all(self.draft.source_choices()) and not imagery_issue

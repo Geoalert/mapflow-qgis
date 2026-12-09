@@ -169,7 +169,7 @@ class Results(QObject):
 
         if processing.is_multi_source:
             wanted = [(source.raster_tile_url, source.raster_tilejson_url,
-                       f"{processing.name} · {source.label or f'source {source.index + 1}'}")
+                       f"{processing.name} · {source.title}")
                       for source in processing.sources if source.raster_tile_url]
         elif processing.raster_tile_url:
             wanted = [(processing.raster_tile_url, processing.raster_tilejson_url, f"{processing.name} · imagery")]

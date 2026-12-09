@@ -5,6 +5,7 @@ Every parser tolerates missing and extra keys, so a non-breaking API change neve
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -92,6 +93,30 @@ class Block:
                    optional=bool(data.get("optional")))
 
 
+# A WD names its sources with keys (letters, digits, `_` and `-`). Change detection's are `before` and `after`.
+_SOURCE_WORDS = {"before": "Before", "after": "After"}
+
+
+def source_word(label: Optional[str], index: int) -> str:
+    """What the plugin calls source `index`: "Before" and "After" for change detection, another WD key as words
+    ("t_2020" → "T 2020"), and "Image 1", "Image 2", … (1-based) when the WD names none."""
+    words = re.sub(r"[_-]+", " ", label or "").strip()
+    if not words:
+        return f"Image {index + 1}"
+    return _SOURCE_WORDS.get(words.lower()) or words[:1].upper() + words[1:]
+
+
+def compares_before_after(sources: List["WorkflowSource"]) -> bool:
+    """A change detection model: an earlier image (`before`) and a later one (`after`)."""
+    return [(s.label or "").lower() for s in sources] == ["before", "after"]
+
+
+# Under the source groups of a change detection model: Before and After are times, not providers. Swapped, the new
+# buildings come out as demolished.
+BEFORE_AFTER_HINT = ("Before is the earlier image, After is the later one. The model finds what appeared or "
+                     "disappeared between them.")
+
+
 @dataclass
 class WorkflowSource:
     """One imagery input of a workflow definition."""
@@ -100,8 +125,8 @@ class WorkflowSource:
 
     @property
     def title(self) -> str:
-        """What the form calls this source: the WD's label, or "Image 1", "Image 2", … (1-based)."""
-        return self.label or f"Image {self.index + 1}"
+        """What the form calls this source (see `source_word`)."""
+        return source_word(self.label, self.index)
 
     @classmethod
     def list_from_api(cls, items: Any) -> List["WorkflowSource"]:
@@ -139,6 +164,13 @@ class Model:
         """The title of source `index` (see `WorkflowSource.title`); "Image N" for an index outside the list."""
         source = next((s for s in self.sources if s.index == index), None)
         return source.title if source else f"Image {index + 1}"
+
+    def sources_summary(self) -> str:
+        """ "2 images: Before, After" for a model with several sources, "" for one: it says before the run form that
+        the model needs more than one image."""
+        if self.source_count < 2:
+            return ""
+        return f"{self.source_count} images: " + ", ".join(s.title for s in self.sources)
 
     @classmethod
     def from_api(cls, data: dict) -> "Model":
@@ -530,6 +562,11 @@ class ProcessingSource:
     raster_tile_url: str = ""
     raster_tilejson_url: str = ""
     info: SourceInfo = field(default_factory=SourceInfo)
+
+    @property
+    def title(self) -> str:
+        """What the card and the map call this source (see `source_word`)."""
+        return source_word(self.label, self.index)
 
     @classmethod
     def from_api(cls, item: dict, position: int = 0) -> "ProcessingSource":

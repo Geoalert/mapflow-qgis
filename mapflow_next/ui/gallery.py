@@ -137,6 +137,8 @@ class ScenarioCard(FocusRing, QAbstractButton):
             chips.append(("On request", "warn"))
         elif self.scenario.account:
             chips = [("Your model", "plain")]          # the title is the model's name: no need to say it twice
+        if self.scenario.images:
+            chips.append((self.scenario.images, "count"))   # on the picture: the meta line has no room left
         for text, kind in chips:
             icon_w = 16 if (kind == "plain" and self.scenario.icon) else 0
             width = QFontMetrics(font).horizontalAdvance(text) + 18 + icon_w
