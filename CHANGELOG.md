@@ -43,6 +43,7 @@
     - My imagery shows used storage and the account limit next to Collections, with a link to billing
     - The QGIS global variable `mapflow_ru`, set to `true`, makes the plugin use the domain `mapflow.ru` in place of `mapflow.ai`: the API, the sign-in, Mapflow Web, the links, and the addresses in Mapflow's answers. Your saved sign-in stays valid when you turn it on or off. The plugin has no setting for it; support gives it to a user who needs it. E-mail addresses do not change
     - Not carried over yet: creating and managing planned processings (Mapflow Web does it), translations (es, pt, ru, zh; planned for 4.1)
+    - Multi-source processings: the plugin reads the sources of a model and of a processing, sends one imagery per source, shows every source in the processing card and adds the raster layer of each source to the map
 
 ## 3.6.3
     - Fix: downloading an image from My imagery could crash QGIS, or finish without saving anything — mostly for large images, whose download lasts long enough for Python's garbage collector to discard the code waiting for it to finish. The plugin now holds each download until it completes

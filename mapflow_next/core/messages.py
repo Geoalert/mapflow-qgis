@@ -117,6 +117,10 @@ CODES: Dict[str, str] = {
     'MAXAR_PROVIDERS_UNAVAILABLE': 'Upgrade your subscription to get access to Maxar imagery',
     'ProviderMinAreaError': 'Geometry area is {aoiArea} sq km, which is smaller than the minimum required area for '
                             '{providerName} data provider ({providerMinArea} sq km)',
+    'SOURCE_COUNT_MISMATCH': 'This model needs {expected} sources, the request has {actual}.',
+    'SOURCE_PARAMS_CONFLICT': 'The request has both `sourceParams` and `sources`. Send only one.',
+    'SOURCE_NOT_SUPPORTED': 'Source {index} ({sourceType}) is not supported in a processing with several sources.',
+    'SOURCES_IDENTICAL': 'Sources {indexes} are the same. Choose a different imagery for each source.',
     'TOO_LARGE_PROCESSING': 'The processing area is too large: {area} sq.m exceeds the {aoiAreaLimit} sq.m limit. '
                             'Reduce the area of interest.',
 }

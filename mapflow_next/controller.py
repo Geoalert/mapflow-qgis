@@ -1956,7 +1956,13 @@ class Controller(QObject):
         self._restoring += 1
         restoring = self._restoring
         self.draft.imagery = None
-        source, status = processing.source, self.session.status
+        self.draft.extra_imagery = []
+        # A processing with several sources comes back with its first source only: the run form for several
+        # sources is a later task.
+        source, status = (processing.sources[0].info if processing.is_multi_source else processing.source,
+                          self.session.status)
+        if processing.is_multi_source:
+            gone.append("the other sources can't be chosen again here")
         if source.kind == "provider" and status:
             provider = next((p for p in status.data_providers if p.name == source.provider), None)
             if provider:

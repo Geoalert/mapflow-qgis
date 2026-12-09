@@ -93,6 +93,23 @@ class Block:
 
 
 @dataclass
+class WorkflowSource:
+    """One imagery input of a workflow definition."""
+    index: int
+    label: Optional[str] = None
+
+    @classmethod
+    def list_from_api(cls, items: Any) -> List["WorkflowSource"]:
+        """`sources: [{index, label}]` in index order. A missing or invalid list (an old server) is one source."""
+        found = []
+        for position, item in enumerate(items if isinstance(items, list) else []):
+            if isinstance(item, dict):
+                index = item.get("index")
+                found.append(cls(index if isinstance(index, int) else position, item.get("label") or None))
+        return sorted(found, key=lambda source: source.index) or [cls(0, None)]
+
+
+@dataclass
 class Model:
     """A workflow definition: one AI model (or pipeline) with optional blocks."""
     id: str
@@ -106,6 +123,12 @@ class Model:
     display_name: str = ""
     created: Optional[datetime] = None
     recommended_zoom: Optional[int] = None      # requirements › sources › xyz › recommended, when Mapflow sets it
+    sources: List[WorkflowSource] = field(default_factory=list)
+
+    @property
+    def source_count(self) -> int:
+        """How many imagery sources a processing of this model needs (1 when the server sends no list)."""
+        return max(1, len(self.sources))
 
     @classmethod
     def from_api(cls, data: dict) -> "Model":
@@ -121,7 +144,8 @@ class Model:
                    kind=str(data.get("kind") or "").strip().lower(),
                    display_name=str(data.get("displayName") or "").strip(),
                    created=parse_datetime(data.get("created")),
-                   recommended_zoom=_recommended_zoom(data.get("requirements")))
+                   recommended_zoom=_recommended_zoom(data.get("requirements")),
+                   sources=WorkflowSource.list_from_api(data.get("sources")))
 
     @property
     def is_custom(self) -> bool:
@@ -465,6 +489,55 @@ class SourceInfo:
 
 
 @dataclass
+class ProcessingSource:
+    """One imagery source of a processing, from the output `sources[]`. The login and password of a custom
+    layer are never read."""
+    index: int = 0
+    label: Optional[str] = None
+    source_type: str = ""
+    data_provider_id: Optional[str] = None
+    data_provider_name: Optional[str] = None
+    raster_id: str = ""
+    raster_tile_url: str = ""
+    raster_tilejson_url: str = ""
+    info: SourceInfo = field(default_factory=SourceInfo)
+
+    @classmethod
+    def from_api(cls, item: dict, position: int = 0) -> "ProcessingSource":
+        raster = item.get("rasterLayer") if isinstance(item.get("rasterLayer"), dict) else {}
+        index = item.get("index")
+        return cls(index=index if isinstance(index, int) else position, label=item.get("label") or None,
+                   source_type=item.get("sourceType") or "",
+                   data_provider_id=item.get("dataProviderId") or None,
+                   data_provider_name=item.get("dataProviderName") or None,
+                   raster_id=str(raster.get("id") or ""), raster_tile_url=raster.get("tileUrl") or "",
+                   raster_tilejson_url=raster.get("tileJsonUrl") or "",
+                   info=SourceInfo.from_params({"sourceParams": item.get("sourceParams")}))
+
+
+@dataclass
+class CostDetails:
+    """`POST /processing/cost/details/v2`: the parts of the cost. The answer has no total."""
+    data_cost: int = 0
+    processing_cost: int = 0
+    data_cost_by_source: Dict[int, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, data: Any) -> "CostDetails":
+        data = data if isinstance(data, dict) else {}
+        by_source = {}
+        for item in data.get("dataCostBySource") or []:
+            if isinstance(item, dict) and isinstance(item.get("index"), int):
+                by_source[item["index"]] = int(_num(item.get("cost")))
+        return cls(data_cost=int(_num(data.get("dataCost"))), processing_cost=int(_num(data.get("processingCost"))),
+                   data_cost_by_source=by_source)
+
+    @property
+    def total(self) -> int:
+        return self.data_cost + self.processing_cost
+
+
+@dataclass
 class Processing:
     id: str
     name: str
@@ -487,6 +560,7 @@ class Processing:
     review_status: Optional[str] = None
     style_name: Optional[str] = None
     rating: int = 0                     # the user's rating of the results, when Mapflow sends it
+    sources: List[ProcessingSource] = field(default_factory=list)   # empty for a response without `sources`
 
     @classmethod
     def from_api(cls, data: dict) -> "Processing":
@@ -499,6 +573,9 @@ class Processing:
             if isinstance(m, dict):
                 messages.append(Message(code=m.get("code", ""), params=m.get("parameters") or m.get("params") or {},
                                         text=m.get("message") or ""))
+        sources = sorted((ProcessingSource.from_api(item, i) for i, item in enumerate(data.get("sources") or [])
+                          if isinstance(item, dict)), key=lambda source: source.index) \
+            if isinstance(data.get("sources"), list) else []
         return cls(id=str(data.get("id", "")), name=data.get("name") or "",
                    project_id=str(data.get("projectId") or ""),
                    status=Status.parse(data.get("status")),
@@ -513,7 +590,19 @@ class Processing:
                                    if isinstance(b, dict) and b.get("enabled")],
                    review_status=review.get("reviewStatus"),
                    style_name=wd.get("styleName") or vector.get("styleName"),
-                   rating=_rating(data.get("rating")))
+                   rating=_rating(data.get("rating")), sources=sources)
+
+    @property
+    def source_list(self) -> List[ProcessingSource]:
+        """All sources; a response without `sources` counts as one, from the top-level fields."""
+        if self.sources:
+            return self.sources
+        return [ProcessingSource(index=0, label=None, raster_tile_url=self.raster_tile_url,
+                                 raster_tilejson_url=self.raster_tilejson_url, info=self.source)]
+
+    @property
+    def is_multi_source(self) -> bool:
+        return len(self.sources) > 1
 
     @property
     def is_done(self) -> bool:

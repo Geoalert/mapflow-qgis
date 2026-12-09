@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from .models import BillingType, DataProvider, Model, Project, UserStatus
 from .tile_layers import TileOffer, TileParams, nearest_zoom, user_defined
@@ -186,7 +186,8 @@ class RunDraft:
     model: Optional[Model] = None
     options: Set[str] = field(default_factory=set)
     aoi: Optional[AreaOfInterest] = None
-    imagery: Optional[ImageryChoice] = None
+    imagery: Optional[ImageryChoice] = None         # source 0
+    extra_imagery: List[Optional[ImageryChoice]] = field(default_factory=list)     # sources 1..N-1
     name: str = ""
     name_edited: bool = False
     scenario_id: Optional[str] = None
@@ -202,6 +203,15 @@ class RunDraft:
         if self.aoi and self.coverage and self.coverage.overlaps and self.coverage.clipped:
             return self.coverage.clipped
         return self.aoi
+
+    @property
+    def source_count(self) -> int:
+        return self.model.source_count if self.model else 1
+
+    def source_choices(self) -> List[Optional[ImageryChoice]]:
+        """The imagery of every source in index order, `None` for one not chosen yet."""
+        choices = [self.imagery] + list(self.extra_imagery)
+        return (choices + [None] * self.source_count)[:max(self.source_count, 1)]
 
     def default_name(self) -> str:
         parts = [self.model.short_name if self.model else "Processing"]
@@ -247,9 +257,16 @@ class RunDraft:
             if status and status.max_aois and area.polygons > status.max_aois:
                 found.append(Issue("area", f"Use up to {status.max_aois} polygons in one processing "
                                            f"(this layer has {area.polygons})."))
+        if self.source_count > 1:
+            for i, choice in enumerate(self.source_choices()):
+                if choice is None:
+                    found.append(Issue("imagery", f"Choose imagery for source {i + 1}."))
         if not self.imagery:
-            found.append(Issue("imagery", "Choose imagery."))
+            if self.source_count == 1:
+                found.append(Issue("imagery", "Choose imagery."))
         else:
+            # The plan access and the minimum order are checked for source 0 only: catalog and My imagery are
+            # not offered for a processing with several sources (the server refuses them).
             if self.imagery.kind == "catalog" and status is not None \
                     and not status.can_search(self.imagery.catalog_provider):
                 found.append(Issue("account", f"{self.imagery.source_name} imagery isn't included in your plan. "
@@ -284,17 +301,34 @@ class RunDraft:
             minimum = max(minimum, status.min_area_for(self.imagery.catalog_provider))
         return minimum, self.imagery.source_name
 
-    def payload(self, project_id: str, version: str = "", credentials: Optional[Tuple[str, str]] = None) -> dict:
-        """The `POST /processings/v2` body (also accepted by `/processing/cost/v2`). `credentials`: the login and
-        password of a tile layer, for the start only; the cost request has none."""
+    def payload(self, project_id: str, version: str = "",
+                credentials: Union[None, Tuple[str, str], Dict[int, Tuple[str, str]]] = None) -> dict:
+        """The `POST /processings/v2` body (also accepted by `/processing/cost/v2` and `/cost/details/v2`).
+        A model with one source gets `params.sourceParams`; a model with several gets `params.sources`, one
+        item per source in index order. Never both.
+
+        `credentials`: the login and password of a tile layer, for the start only; the cost request has none.
+        One source: a (login, password) tuple. Several sources: a dict {index: (login, password)}."""
         if not (self.model and self.aoi and self.imagery):
             raise ValueError("The draft is incomplete")
+        if self.source_count > 1:
+            choices = self.source_choices()
+            if any(choice is None for choice in choices):
+                raise ValueError("The draft is incomplete")
+            if credentials is not None and not isinstance(credentials, dict):
+                raise ValueError("A processing with several sources takes credentials by source index")
+            by_index = credentials or {}
+            params = {"sources": [choice.source_params(by_index.get(i)) for i, choice in enumerate(choices)]}
+        else:
+            if isinstance(credentials, dict):
+                raise ValueError("A processing with one source takes a (login, password) tuple")
+            params = {"sourceParams": self.imagery.source_params(credentials)}
         body = {
             "name": self.effective_name(),
             "projectId": project_id,
             "wdId": self.model.id,
             "geometry": self.processed_area.geometry,
-            "params": {"sourceParams": self.imagery.source_params(credentials)},
+            "params": params,
             "blocks": self.model.blocks_payload(self.options),
             "meta": processing_meta(self.imagery, version),
         }

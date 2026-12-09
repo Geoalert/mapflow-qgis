@@ -2930,3 +2930,161 @@ def test_my_imagery_refresh_waits_for_a_show_more_on_its_way():
     assert len(imagery.view) == 70
     offset, limit, done = pending.pop()                 # then refreshes all that is shown
     assert offset == 0 and limit >= 70
+
+
+# ---------- multi-source processings (white-maps-backend docs/multi-source-processing.md §§ 1, 2, 4, 7) ----------
+
+def _two_source_wd():
+    return dict(BUILDINGS, sources=[{"index": 1, "label": "After"}, {"index": 0, "label": "Before"}])
+
+
+def test_wd_sources_are_parsed_and_sorted():
+    model = Model.from_api(_two_source_wd())
+    assert [(s.index, s.label) for s in model.sources] == [(0, "Before"), (1, "After")]
+    assert model.source_count == 2
+
+
+def test_wd_with_one_input_has_one_source_without_a_label():
+    model = Model.from_api(dict(BUILDINGS, sources=[{"index": 0, "label": None}]))
+    assert [(s.index, s.label) for s in model.sources] == [(0, None)] and model.source_count == 1
+    assert Model.from_api(dict(BUILDINGS, sources=[{"index": 0, "label": ""}])).sources[0].label is None
+
+
+@pytest.mark.parametrize("wd", [BUILDINGS, dict(BUILDINGS, sources=None), dict(BUILDINGS, sources=[]),
+                                dict(BUILDINGS, sources="x"), dict(BUILDINGS, sources=["x", None])])
+def test_wd_without_sources_counts_as_one(wd):
+    model = Model.from_api(wd)
+    assert model.source_count == 1 and [(s.index, s.label) for s in model.sources] == [(0, None)]
+
+
+def _multi_processing_json():
+    data = processing_json("p-multi", "OK", 100)
+    data["rasterLayer"] = {"id": "r1", "tileUrl": "https://t.example/1/{z}/{x}/{y}",
+                           "tileJsonUrl": "https://t.example/1"}
+    data["sources"] = [
+        {"index": 1, "label": "After", "sourceType": "userDefined", "dataProviderId": None, "dataProviderName": None,
+         "rasterLayer": {"id": "r1", "tileUrl": "https://t.example/1/{z}/{x}/{y}",
+                         "tileJsonUrl": "https://t.example/1"},
+         "sourceParams": {"userDefined": {"sourceType": "xyz", "url": "https://x.example/{z}/{x}/{y}", "zoom": 17,
+                                          "rasterLogin": "u", "rasterPassword": "p"}}},  # pragma: allowlist secret
+        {"index": 0, "label": "Before", "sourceType": "dataProvider", "dataProviderId": "dp-1",
+         "dataProviderName": "mapbox",
+         "rasterLayer": {"id": "r0", "tileUrl": "https://t.example/0/{z}/{x}/{y}",
+                         "tileJsonUrl": "https://t.example/0"},
+         "sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}}]
+    return data
+
+
+def test_processing_output_sources_are_parsed_in_index_order():
+    processing = Processing.from_api(_multi_processing_json())
+    assert processing.is_multi_source and [s.index for s in processing.sources] == [0, 1]
+    first, second = processing.sources
+    assert (first.label, first.source_type, first.data_provider_id, first.data_provider_name) == \
+        ("Before", "dataProvider", "dp-1", "mapbox")
+    assert (first.raster_id, first.raster_tile_url, first.raster_tilejson_url) == \
+        ("r0", "https://t.example/0/{z}/{x}/{y}", "https://t.example/0")
+    assert first.info.kind == "provider" and first.info.zoom == 18
+    assert second.info.kind == "custom" and second.info.zoom == 17 and second.info.source_type == "XYZ"
+    assert processing.source_list == processing.sources
+    # the top-level fields stay as they were
+    assert processing.source.kind == "provider" and processing.raster_tilejson_url == "https://t.example/1"
+    assert "rasterLogin" not in repr(processing) and "p'" not in repr(second.info)
+
+
+def test_processing_without_sources_counts_as_one():
+    data = processing_json("p1", "OK", 100)
+    data["rasterLayer"] = {"id": "r", "tileUrl": "https://t.example/{z}/{x}/{y}", "tileJsonUrl": "https://t.example/j"}
+    processing = Processing.from_api(data)
+    assert processing.sources == [] and not processing.is_multi_source
+    (only,) = processing.source_list
+    assert only.index == 0 and only.label is None and only.info == processing.source
+    assert only.raster_tile_url == processing.raster_tile_url
+    assert only.raster_tilejson_url == processing.raster_tilejson_url
+
+
+def test_processing_sources_tolerate_nulls():
+    data = processing_json("p1", "OK", 100)
+    data["sources"] = [{"index": 0, "label": None, "rasterLayer": None, "sourceParams": None}, "x"]
+    (only,) = Processing.from_api(data).sources
+    assert only.raster_tile_url == "" and only.raster_id == "" and only.info.kind == "unknown"
+
+
+def _source_draft(count=2, **kwargs):
+    draft = _draft(zoom=19)
+    wd = dict(BUILDINGS, sources=[{"index": i, "label": None} for i in range(count)])
+    draft.model = Model.from_api(wd)
+    other = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 17)
+    draft.extra_imagery = [other] * (count - 1)
+    for key, value in kwargs.items():
+        setattr(draft, key, value)
+    return draft
+
+
+def test_payload_of_one_source_has_source_params_only():
+    params = _source_draft(1).payload("project-1")["params"]
+    assert params == {"sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "19"}}}
+
+
+def test_payload_of_two_sources_has_sources_only_in_index_order():
+    body = _source_draft(2).payload("project-1")
+    assert body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "19"}},
+                                          {"dataProvider": {"providerName": "mapbox", "zoom": "17"}}]}
+    assert "sourceParams" not in body["params"] and body["meta"]["source-app"] == "qgis"
+
+
+def test_payload_of_two_sources_needs_both():
+    draft = _source_draft(2, extra_imagery=[])
+    with pytest.raises(ValueError):
+        draft.payload("project-1")
+    assert draft.source_choices()[1] is None
+
+
+def test_payload_of_two_sources_takes_credentials_per_index():
+    draft = _source_draft(2)
+    draft.extra_imagery = [_tile_choice(zoom=17, login="u", password="p")]  # pragma: allowlist secret
+    body = draft.payload("project-1", credentials={1: ("u", "p")})  # pragma: allowlist secret
+    assert "rasterLogin" not in body["params"]["sources"][0].get("dataProvider", {})
+    assert body["params"]["sources"][1]["userDefined"]["rasterLogin"] == "u"
+    with pytest.raises(ValueError):
+        draft.payload("project-1", credentials=("u", "p"))  # pragma: allowlist secret
+    assert "rasterLogin" not in draft.payload("project-1")["params"]["sources"][1]["userDefined"]
+
+
+def test_issues_name_the_missing_source():
+    draft = _source_draft(2, extra_imagery=[])
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+    texts = [i.text for i in draft.issues(project, status) if i.field == "imagery"]
+    assert texts == ["Choose imagery for source 2."]
+    assert _source_draft(2).issues(project, status) == []
+    draft.imagery = None
+    assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == \
+        ["Choose imagery for source 1.", "Choose imagery for source 2."]
+    one = _source_draft(1)
+    one.imagery = None
+    assert [i.text for i in one.issues(project, status) if i.field == "imagery"] == ["Choose imagery."]
+
+
+def test_cost_details_parse_the_cost_by_source():
+    from mapflow_next.core.models import CostDetails
+    details = CostDetails.from_api({"dataCost": 120, "processingCost": 300,
+                                    "dataCostBySource": [{"index": 0, "cost": 70}, {"index": 1, "cost": 50}]})
+    assert details.data_cost_by_source == {0: 70, 1: 50} and details.total == 420
+    one = CostDetails.from_api({"dataCost": 5, "processingCost": 1, "dataCostBySource": [{"index": 0, "cost": 5}]})
+    assert one.data_cost_by_source == {0: 5}
+    assert CostDetails.from_api({"dataCost": 5, "processingCost": 1}).data_cost_by_source == {}
+
+
+@pytest.mark.parametrize("code,params,text", [
+    ("SOURCE_COUNT_MISMATCH", {"expected": "2", "actual": "1"}, "This model needs 2 sources, the request has 1."),
+    ("SOURCE_NOT_SUPPORTED", {"index": "1", "sourceType": "myImagery"},
+     "Source 1 (myImagery) is not supported in a processing with several sources."),
+    ("SOURCES_IDENTICAL", {"indexes": "0,1"},
+     "Sources 0,1 are the same. Choose a different imagery for each source.")])
+def test_source_errors_have_a_text(code, params, text):
+    assert describe(code, params, "server text") == text
+    assert describe(code, None, "server text") == "server text"
+
+
+def test_source_params_conflict_has_a_text():
+    text = describe("SOURCE_PARAMS_CONFLICT", {}, "server text")
+    assert text != "server text" and "sourceParams" in text and "sources" in text
