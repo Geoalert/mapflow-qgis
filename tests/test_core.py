@@ -2795,6 +2795,26 @@ def test_a_refreshed_page_keeps_the_rows_below_it_in_any_order():
 
 # ---------- custom models of the account (kind: custom in /user/status) ----------
 
+def test_the_run_form_offers_every_model_of_the_status_the_project_does_not_list():
+    from mapflow_next.core.models import Model, is_linked, offered_models
+    from .fixtures import BUILDINGS, CUSTOM_SOLAR, LAB_POOLS
+    default = dict(LAB_POOLS, id="wd-two-sources", name="Two images", kind="default")
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS, default]))
+    project = [Model.from_api(BUILDINGS)]
+    offered = offered_models(project, status)
+    # The project's first; then the custom ones; then the others, in the order of the status; each once
+    assert [m.id for m in offered] == ["wd-buildings", "wd-custom-solar", "wd-forest", "wd-roads", "wd-lab-pools",
+                                       "wd-two-sources"]
+    assert offered[0] is project[0]
+    # A "default" and a "lab" model the project doesn't list are offered and count as not linked
+    for model_id in ("wd-lab-pools", "wd-two-sources"):
+        model = next(m for m in offered if m.id == model_id)
+        assert not is_linked(model, project)
+    assert is_linked(offered[0], project)
+    # Without a status the project's models are all there is
+    assert offered_models(project, None) == project
+
+
 def test_the_status_lists_the_account_models_with_their_kind():
     from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR, LAB_POOLS
     extra = [CUSTOM_SOLAR, LAB_POOLS, CUSTOM_ROOFS, CUSTOM_SOLAR]

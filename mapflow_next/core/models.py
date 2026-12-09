@@ -5,7 +5,7 @@ Every parser tolerates missing and extra keys, so a non-breaking API change neve
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -319,13 +319,34 @@ class UserStatus:
         return self.min_areas.get((provider or "").lower(), 0.0)
 
 
+def offered_models(project_models: List["Model"], status: Optional["UserStatus"]) -> List["Model"]:
+    """The models the run form offers: the project's, then every other model of /user/status (any kind) that the
+    project doesn't list, as Mapflow Web does. A custom model the project lists too keeps the project's prices and
+    options, and is named as the account's."""
+    custom = {m.id: m for m in (status.custom_models if status else [])}
+    models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
+              if m.id in custom else m for m in project_models]
+    known = {m.id for m in models}
+    # The custom ones first (newest first), then the others in the order /user/status lists them
+    for m in list(custom.values()) + [m for m in (status.models if status else []) if not m.is_custom]:
+        if m.id not in known:
+            known.add(m.id)
+            models.append(m)
+    return models
+
+
+def is_linked(model: "Model", project_models: List["Model"]) -> bool:
+    """Whether the open project lists the model in its workflowDefs."""
+    return any(m.id == model.id for m in project_models)
+
+
 # ---------- projects ----------
 
 # Mapflow makes a default project for every account. Like Mapflow Web, the plugin calls it Home: the place for
 # processings that are in no project yet, to be sorted into projects later if the user wants.
 HOME = "Home"
 HOME_DESCRIPTION = "Processings that are in no project"
-# An account's custom model that the open project's workflowDefs don't list
+# A model of the account that the open project's workflowDefs don't list
 MODEL_NOT_LINKED = "This model is not linked to this project."
 
 

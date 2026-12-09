@@ -23,7 +23,7 @@ from .core.failures import USER, project_deleted_text, project_gone_text, search
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
 from .core.models import (HOME, MODEL_NOT_LINKED, BillingType, CatalogImage, CostDetails, Processing,
-                          SourceInfo, StorageLimits, UserStatus)
+                          SourceInfo, StorageLimits, UserStatus, is_linked, offered_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
@@ -721,16 +721,10 @@ class Controller(QObject):
             self.imagery.view_sort = sort
 
     def _models(self, project) -> list:
-        """The models the run form offers: the project's, then the account's custom models (`kind: custom` in
-        /user/status) that the project doesn't list. Mapflow connects those to the account, not to one project."""
-        status = self.session.status
-        custom = {m.id: m for m in (status.custom_models if status else [])}
-        # A custom model the project lists too keeps the project's prices and options, and is named as the account's
-        models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
-                  if m.id in custom else m for m in (project.models if project else [])]
-        known = {m.id for m in models}
-        models += [m for m in custom.values() if m.id not in known]
-        return models
+        """The models the run form offers: the project's, then every other model of /user/status (any kind) that
+        the project doesn't list, as Mapflow Web does. Custom models are connected to the account, not to one
+        project."""
+        return offered_models(project.models if project else [], self.session.status)
 
     def _model(self, project, model_id: str):
         return next((m for m in self._models(project) if m.id == model_id), None)
@@ -1473,9 +1467,9 @@ class Controller(QObject):
         descriptions = status.option_descriptions if status else {}
         run.set_options(model, self.draft.options, base, note,
                         (descriptions.get(model.id) or descriptions.get(model.name) or {}) if model else {})
-        # An account's custom model the open project doesn't list: offered, with a warning (for now, until Mapflow
+        # A model of the account the open project doesn't list: offered, with a warning (for now, until Mapflow
         # links account models to every project)
-        unlinked = bool(model and model.is_custom and project and all(m.id != model.id for m in project.models))
+        unlinked = bool(model and project and not is_linked(model, project.models))
         run.set_model_warning(MODEL_NOT_LINKED if unlinked else "")
 
         layers = [(layer.id(), layer.name()) for layer in aoi_tools.polygon_layers()]

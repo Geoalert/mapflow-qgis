@@ -3218,6 +3218,16 @@ def check_custom_models(iface, controller, state):
         check(run.model_name.text() == "Model: [custom] Solar farms" or "[custom] Solar farms v2" in items
               or controller.draft.model.name == "[custom] Solar farms",
               f"CUSTOM: the run form holds the model ({run.model_name.text()}, {items})")
+        # A Lab model the project doesn't list is in the run form too, with the same warning (as in Mapflow Web)
+        controller.content.open_run()
+        ids = [run._model_ids[i] for i in range(run.model_combo.count())]
+        check("wd-lab-pools" in ids, f"CUSTOM: the run form lists a Lab model of the status ({ids})")
+        run.model_combo.setCurrentIndex(ids.index("wd-lab-pools"))
+        run.model_combo.activated.emit(ids.index("wd-lab-pools"))
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools"
+                         and run.model_warning.isVisibleTo(run)
+                         and run.model_warning.text.text() == "This model is not linked to this project.", 3),
+              "CUSTOM: …a click on it sets the model, with the not-linked warning")
         state.status = None
         refresh()
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),
