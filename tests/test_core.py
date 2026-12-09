@@ -3054,11 +3054,11 @@ def test_issues_name_the_missing_source():
     draft = _source_draft(2, extra_imagery=[])
     project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
     texts = [i.text for i in draft.issues(project, status) if i.field == "imagery"]
-    assert texts == ["Choose imagery for source 2."]
+    assert texts == ["Choose imagery for Image 2."]
     assert _source_draft(2).issues(project, status) == []
     draft.imagery = None
     assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == \
-        ["Choose imagery for source 1.", "Choose imagery for source 2."]
+        ["Choose imagery for Image 1.", "Choose imagery for Image 2."]
     one = _source_draft(1)
     one.imagery = None
     assert [i.text for i in one.issues(project, status) if i.field == "imagery"] == ["Choose imagery."]
@@ -3088,3 +3088,178 @@ def test_source_errors_have_a_text(code, params, text):
 def test_source_params_conflict_has_a_text():
     text = describe("SOURCE_PARAMS_CONFLICT", {}, "server text")
     assert text != "server text" and "`" not in text
+
+
+# ---------- multi-source processings: the source UI (T20b) ----------
+
+def _labelled_draft(labels, **kwargs):
+    draft = _source_draft(len(labels), **kwargs)
+    draft.model = Model.from_api(dict(BUILDINGS, sources=[{"index": i, "label": label}
+                                                          for i, label in enumerate(labels)]))
+    return draft
+
+
+@pytest.mark.parametrize("labels,titles", [
+    (["before", "after"], ["before", "after"]),
+    ([None, None], ["Image 1", "Image 2"]),
+    ([None, "", "Third"], ["Image 1", "Image 2", "Third"]),
+    ([None] * 4, ["Image 1", "Image 2", "Image 3", "Image 4"]),
+])
+def test_source_titles_follow_the_labels(labels, titles):
+    model = _labelled_draft(labels).model
+    assert [model.source_title(i) for i in range(model.source_count)] == titles
+    assert [s.title for s in model.sources] == titles
+    assert model.source_title(7) == "Image 8"
+
+
+def test_fit_sources_removes_kinds_a_several_source_model_refuses():
+    draft = _source_draft(2)
+    draft.imagery = ImageryChoice.from_mosaic("m-1", "Drone")
+    draft.extra_imagery = [ImageryChoice.from_catalog("i", "Maxar", 18, "Scene")]
+    draft.fit_sources()
+    assert draft.imagery is None and draft.extra_imagery == [None]
+    draft.fit_sources()                                         # idempotent
+    assert draft.imagery is None and draft.extra_imagery == [None]
+
+
+def test_fit_sources_keeps_provider_and_tile_choices():
+    draft = _source_draft(2)
+    tile = _tile_choice(zoom=17)
+    draft.extra_imagery = [tile]
+    before = draft.imagery
+    draft.fit_sources()
+    assert draft.imagery is before and draft.extra_imagery == [tile]
+
+
+def test_fit_sources_cuts_the_list_to_the_model():
+    draft = _source_draft(3)
+    draft.extra_imagery = [_tile_choice(zoom=17), _tile_choice(zoom=18, layer_id="l2")]
+    draft.model = _labelled_draft([None, None]).model
+    draft.fit_sources()
+    assert len(draft.extra_imagery) == 1
+    draft.model = Model.from_api(BUILDINGS)
+    draft.fit_sources()
+    assert draft.extra_imagery == [] and draft.source_choices() == [draft.imagery]
+
+
+def test_fit_sources_keeps_the_kinds_for_one_source():
+    draft = _source_draft(1)
+    draft.imagery = ImageryChoice.from_mosaic("m-1", "Drone")
+    draft.fit_sources()
+    assert draft.imagery.kind == "my_imagery"
+
+
+def test_set_source_and_source_by_index():
+    draft = _source_draft(3, extra_imagery=[])
+    tile = _tile_choice(zoom=17)
+    draft.set_source(2, tile)
+    assert draft.extra_imagery == [None, tile] and draft.source(2) is tile and draft.source(1) is None
+    other = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18)
+    draft.set_source(0, other)
+    assert draft.imagery is other and draft.source(0) is other
+    draft.set_source(5, tile)                                   # outside the model: ignored
+    assert len(draft.extra_imagery) == 2 and draft.source(5) is None
+    draft.set_source(1, None)
+    assert draft.extra_imagery == [None, tile]
+
+
+def test_same_source_by_the_contract():
+    provider = DataProvider.from_api(MAPBOX)
+    a, b = ImageryChoice.from_provider(provider, 17), ImageryChoice.from_provider(provider, 17)
+    assert a.same_source(b) and not a.same_source(ImageryChoice.from_provider(provider, 18))
+    tile = _tile_choice(zoom=17)
+    assert tile.same_source(_tile_choice(zoom=17, layer_id="other"))
+    assert tile.same_source(_tile_choice(zoom=18))              # the same address: the same source
+    assert not tile.same_source(_tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17))
+    assert not a.same_source(tile) and not tile.same_source(a)
+    mosaic = ImageryChoice.from_mosaic("m", "A")
+    assert not mosaic.same_source(mosaic)
+
+
+def test_duplicate_sources_lists_the_pairs():
+    provider = DataProvider.from_api(MAPBOX)
+    same = ImageryChoice.from_provider(provider, 19)
+    draft = _source_draft(3)
+    draft.extra_imagery = [ImageryChoice.from_provider(provider, 17), same]
+    assert draft.duplicate_sources() == [(0, 2)]
+    draft.extra_imagery = [ImageryChoice.from_provider(provider, 17), ImageryChoice.from_provider(provider, 18)]
+    assert draft.duplicate_sources() == []
+    assert _source_draft(1).duplicate_sources() == []
+
+
+def test_issues_of_a_several_source_draft():
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+
+    def texts(draft):
+        return [i.text for i in draft.issues(project, status) if i.field == "imagery"]
+
+    draft = _labelled_draft(["before", "after"])
+    assert texts(draft) == []
+    draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
+    assert texts(draft) == ["after: choose a data provider or a QGIS tile layer."]
+    draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
+    assert texts(draft) == ["before and after are the same imagery. Choose a different one for each image."]
+    draft.extra_imagery = [None]
+    assert texts(draft) == ["Choose imagery for after."]
+    # nothing of this for one source
+    one = _source_draft(1)
+    one.imagery = ImageryChoice.from_mosaic("m", "A")
+    assert texts(one) == []
+
+
+def test_min_order_of_a_several_source_draft_takes_the_largest_provider_minimum():
+    small = DataProvider.from_api(MAPBOX)
+    draft = _source_draft(2)
+    big = DataProvider.from_api(MAPBOX)
+    big.min_area_km2 = 5.0
+    big.name = "big"
+    small.min_area_km2 = 2.0
+    draft.imagery = ImageryChoice.from_provider(small, 19)
+    draft.extra_imagery = [ImageryChoice.from_provider(big, 17)]
+    assert draft.min_order() == (5.0, big.display_name)
+
+
+def test_estimate_of_a_several_source_draft_sums_the_imagery():
+    draft = _source_draft(2)
+    one = draft.estimate().imagery_price
+    prices = [c.price_per_km2 for c in draft.source_choices()]
+    assert one == sum(prices)
+    draft.extra_imagery = [_tile_choice(zoom=17)]
+    assert draft.estimate().imagery_price is None
+    draft.extra_imagery = [None]
+    assert draft.estimate().imagery_price is None
+    single = _source_draft(1)
+    assert single.estimate().imagery_price == single.imagery.price_per_km2
+
+
+def test_request_from_the_dialog_state_for_one_source():
+    draft = _source_draft(1)
+    draft.set_source(0, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18))
+    body = draft.payload("project-1")
+    assert body["params"] == {"sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}}
+    assert body["meta"]["source"] == "mapbox"
+
+
+def test_request_from_the_dialog_state_for_two_sources():
+    draft = _source_draft(2, extra_imagery=[])
+    draft.set_source(1, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 17))
+    draft.set_source(0, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18))
+    params = draft.payload("project-1")["params"]
+    assert list(params) == ["sources"]
+    assert [item["dataProvider"]["zoom"] for item in params["sources"]] == ["18", "17"]
+    draft.set_source(1, _tile_choice(zoom=16, login="u", password="p"))  # pragma: allowlist secret
+    body = draft.payload("project-1", credentials={1: ("u", "p")})  # pragma: allowlist secret
+    assert [list(item) for item in body["params"]["sources"]] == [["dataProvider"], ["userDefined"]]
+    assert body["params"]["sources"][1]["userDefined"]["zoom"] == 16 and "sourceParams" not in body["params"]
+
+
+def test_cost_lines_by_source():
+    from mapflow_next.core.formatting import cost_lines_by_source
+    from mapflow_next.core.models import CostDetails
+    details = CostDetails.from_api({"dataCost": 120, "processingCost": 300,
+                                    "dataCostBySource": [{"index": 0, "cost": 70}, {"index": 1, "cost": 50}]})
+    assert cost_lines_by_source(["before", "after"], details) == \
+        ["before: 70 credits", "after: 50 credits", "Processing: 300 credits"]
+    assert cost_lines_by_source(["Image 1", "Image 2", "Image 3"], details)[2] == "Image 3: 0 credits"
+    big = CostDetails(data_cost=1200, processing_cost=3000, data_cost_by_source={0: 1200})
+    assert cost_lines_by_source(["a"], big) == ["a: 1,200 credits", "Processing: 3,000 credits"]

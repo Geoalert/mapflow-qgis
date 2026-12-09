@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional
 
 
 def km2(value: float) -> str:
@@ -69,3 +69,11 @@ def size(num_bytes: int) -> str:
 def size_limit(num_bytes: int) -> str:
     """A size limit as people say it: "2 GB", not "2.0 GB"."""
     return size(num_bytes).replace(".0 ", " ")
+
+
+def cost_lines_by_source(titles: List[str], details) -> List[str]:
+    """The cost of a processing with several sources, one line per source in index order (0 for a source the
+    answer does not list), then the processing itself. `details` is a `CostDetails`."""
+    lines = [f"{title}: {details.data_cost_by_source.get(index, 0):,} credits" for index, title in enumerate(titles)]
+    lines.append(f"Processing: {details.processing_cost:,} credits")
+    return lines

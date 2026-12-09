@@ -168,6 +168,15 @@ class Handler(BaseHTTPRequestHandler):
     def _image_names(self, mosaic_id):
         return fixtures.MOSAIC_IMAGES.get(mosaic_id) or self.state.extra_images.get(mosaic_id, [])
 
+    @staticmethod
+    def _cost_details(body):
+        """`POST /processing/cost/details/v2`: 10 credits for each source, 20 more for each source after the
+        first; the processing itself 30. No total."""
+        sources = body["params"].get("sources") or [body["params"].get("sourceParams")]
+        by_source = [{"index": i, "cost": 10 + 20 * bool(i)} for i in range(len(sources))]
+        return {"dataCost": sum(item["cost"] for item in by_source), "processingCost": 30,
+                "dataCostBySource": by_source}
+
     def _send(self, status, body, content_type="application/json"):
         data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
         self.send_response(status)
@@ -473,15 +482,20 @@ class Handler(BaseHTTPRequestHandler):
                 if item is not None:
                     item["name"], item["description"] = body.get("name"), body.get("description")
             return self._send(200, item or {})
-        if method == "POST" and path in ("/processing/cost/v2", "/processings/v2") and not valid_processing(body):
+        if method == "POST" and path in ("/processing/cost/v2", "/processing/cost/details/v2", "/processings/v2") \
+                and not valid_processing(body):
             return self._send(400, {"code": "BAD_REQUEST", "message": "Invalid value for: body", "params": None})
         refusal = self.state.tile_refusal
         if method == "POST" and path in ("/processing/cost/v2", "/processings/v2") and refusal is not None \
-                and "userDefined" in body["params"]["sourceParams"]:
+                and "userDefined" in body["params"].get("sourceParams", {}):
             status, code, message, params = refusal
             return self._send(status, {"code": code, "message": message, "params": params})
         if method == "POST" and path == "/processing/cost/v2":
-            return self._send(200, "70", "text/plain")
+            # dataCost + processingCost of the details answer, as the contract says (§ 7)
+            return self._send(200, str(self._cost_details(body)["dataCost"] + 30) if "sources" in body["params"]
+                              else "70", "text/plain")
+        if method == "POST" and path == "/processing/cost/details/v2":
+            return self._send(200, self._cost_details(body))
         match = re.fullmatch(r"/tiles/([\w-]+)\.json", path)
         if method == "GET" and match:     # a processing's vector tilejson: where its results are
             # Latitudes beyond 90°: QgsCoordinateTransform.transformBoundingBox raises QgsCsException (QGIS 3 and 4)
@@ -494,6 +508,9 @@ class Handler(BaseHTTPRequestHandler):
             new["vectorLayer"]["tileJsonUrl"] = \
                 f"http://127.0.0.1:{self.server.server_address[1]}/rest/tiles/{new['id']}.json"
             new["params"] = body["params"]
+            if "sources" in body["params"]:
+                new["sources"] = [{"index": i, "label": None, "rasterLayer": None, "sourceParams": item}
+                                  for i, item in enumerate(body["params"]["sources"])]
             with self.state.lock:
                 self.state.processings.append(new)
             return self._send(200, new)
@@ -739,7 +756,16 @@ def valid_processing(body) -> bool:
     My imagery with both mosaicId and imageIds, and meta values that aren't strings."""
     if not isinstance(body, dict):
         return False
-    source = ((body.get("params") or {}).get("sourceParams") or {})
+    params = body.get("params") or {}
+    if "sources" in params:
+        # several sources: no sourceParams next to them, and each item is one valid source
+        items = params["sources"]
+        if "sourceParams" in params or not isinstance(items, list) or len(items) < 2 \
+                or not all(isinstance(item, dict) and len(item) == 1 and _valid_source(item) for item in items):
+            return False
+        source = {}
+    else:
+        source = params.get("sourceParams") or {}
     mine = source.get("myImagery")
     if mine is not None and (("mosaicId" in mine) == ("imageIds" in mine)):
         return False
@@ -752,6 +778,15 @@ def valid_processing(body) -> bool:
     if not isinstance(meta, dict) or not all(isinstance(v, str) for v in meta.values()):
         return False
     return all(key in body for key in ("name", "projectId", "geometry", "params"))
+
+
+def _valid_source(item) -> bool:
+    """One item of `params.sources`: a data provider or a user-defined address (the MVP, § 2.3)."""
+    if "dataProvider" in item:
+        provider = item["dataProvider"]
+        return isinstance(provider, dict) and isinstance(provider.get("providerName"), str) \
+            and isinstance(provider.get("zoom"), str)
+    return "userDefined" in item and _valid_user_defined(item["userDefined"], ["userDefined"])
 
 
 def _valid_user_defined(custom, present) -> bool:

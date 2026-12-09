@@ -8216,6 +8216,113 @@ def main():
           and _merge([one], [one, two, three], complete=False) == [one, two, three],
           "a refresh drops processings deleted elsewhere, down to the last one; a full page keeps the older ones")
 
+    # ---------- several sources: one imagery group for each source of the model ----------
+    from mapflow_next.core.models import Model as WorkflowModel
+    saved_models = list(session.project.models)
+    saved_draft = (controller.draft.model, controller.draft.imagery, set(controller.draft.options),
+                   list(controller.draft.extra_imagery))
+    session.project.models = saved_models + [WorkflowModel.from_api(fixtures.blankly_described(m)) for m in (
+        fixtures.TWO_SOURCES, fixtures.TWO_SOURCES_NO_LABELS, fixtures.THREE_SOURCES)]
+    content.open_run()
+    run = content.run
+
+    def group_titles():
+        return [t.text() for t in run.source_group_titles]
+
+    def group_row(index, title):
+        return next((r for r in run.source_group_rows[index] if r.title.text() == title), None)
+
+    def fresh_groups(model_id):
+        controller.on_model(model_id)
+        controller.draft.imagery, controller.draft.extra_imagery = None, []
+        controller.refresh_run()
+
+    check(controller.draft.aoi is not None, "SEVERAL SOURCES: the form has an area")
+    fresh_groups("wd-change")
+    check(group_titles() == ["before", "after"] and len(run.source_group_rows) == 2,
+          f"SEVERAL SOURCES: a model with 2 sources shows 2 groups titled with the labels ({group_titles()})")
+    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0,
+          "…the 1-source rows and the search link are not shown")
+    mine = [group_row(i, "My imagery") for i in range(2)]
+    check(all(r is not None and not r.isEnabled() and r.meta.text() == controller_module.SEVERAL_SOURCES_HINT
+              for r in mine), "…My imagery is disabled in each group, with the hint")
+    check(all(group_row(i, "Mapbox Satellite") is not None and group_row(i, "Mapbox Satellite").isEnabled()
+              for i in range(2)), "…each group lists the data providers")
+    check(not run.run_button.isEnabled(), "…Run is off while no source is chosen")
+    controller.on_source_imagery(0, "mosaic")
+    controller.on_source_imagery(1, "catalog")
+    check(controller.draft.imagery is None and controller.draft.extra_imagery == [],
+          "…My imagery and the catalog image can't be chosen in a group")
+    controller.on_source_imagery(0, "provider:mapbox")
+    controller.on_source_zoom(0, "provider:mapbox", 17)
+    check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
+          and any("Choose imagery for after." in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off while one group is empty, and that group says so")
+    controller.on_source_imagery(1, "provider:mapbox")
+    controller.on_source_zoom(1, "provider:mapbox", 17)
+    check(not run.run_button.isEnabled() and any("same imagery" in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off when both groups have the same provider and zoom")
+    controller.on_source_zoom(1, "provider:mapbox", 18)
+    check(controller.draft.source(0).zoom == 17 and controller.draft.source(1).zoom == 18,
+          "…each group keeps its own zoom")
+    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
+          "…the cost answer comes from cost/details/v2")
+    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
+          and controller.server_cost == controller.cost_details.total == 70
+          and "70" in run.cost_value.text()
+          and run.cost_sources.text().splitlines() == ["before: 10 credits", "after: 30 credits",
+                                                       "Processing: 30 credits"],
+          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
+          f"{run.cost_sources.text()!r})")
+    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
+
+    # a QGIS tile layer in the second group
+    layer = QgsRasterLayer("type=xyz&url=https://tiles.example.org/a/%7Bz%7D/%7Bx%7D/%7By%7D.png&zmax=19&zmin=0",
+                           "Group tiles", "wms")
+    QgsProject.instance().addMapLayer(layer)
+    controller.refresh_run()
+    check(group_row(1, "Group tiles") is not None and group_row(0, "Group tiles") is not None,
+          "…QGIS tile layers are listed in each group")
+    controller.on_source_imagery(1, f"tile:{layer.id()}")
+    check(controller.draft.source(1).kind == "tile" and controller.draft.source(0).kind == "provider"
+          and run.group_open((1, controller_module.TILE_GROUP), run._source_groups)
+          and not run.group_open((0, controller_module.TILE_GROUP), run._source_groups),
+          "…a tile layer is chosen for source 1 only, and only its group's heading is open")
+    controller.on_source_imagery(1, "provider:mapbox")
+
+    # the request
+    starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
+    controller.run()
+    check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
+          "SEVERAL SOURCES: Run starts the processing")
+    body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
+    check(body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
+                                         {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]},
+          f"…the body has params.sources in the order of the groups, and no sourceParams ({body['params']})")
+    wait_until(lambda: not controller.starting, 5)
+    content.open_run()
+
+    # titles when a label is null, and a model of 3 sources
+    fresh_groups("wd-pair")
+    check(group_titles() == ["Image 1", "Image 2"], f"SEVERAL SOURCES: null labels give {group_titles()}")
+    fresh_groups("wd-triple")
+    check(group_titles() == ["Image 1", "middle", "Image 3"] and len(run.source_group_rows) == 3,
+          f"…a model of 3 sources shows 3 groups ({group_titles()})")
+
+    # back to one source: the form is the 1-source form again
+    controller.on_model("wd-buildings")
+    controller.on_imagery("provider:mapbox")
+    check(group_titles() == [] and not run.groups_box.count() and not run.find_link.isHidden()
+          and controller.draft.extra_imagery == [] and "mosaic" in [r.key for r in controller._imagery_rows(
+              session.status, True)[0]] and any(r.title.text() == "My imagery" and r.isEnabled()
+                                                for r in run._rows),
+          "…back to a model with 1 source the form shows its rows and the search link again")
+    QgsProject.instance().removeMapLayer(layer.id())
+    session.project.models = saved_models
+    controller.draft.model, controller.draft.imagery, controller.draft.options, controller.draft.extra_imagery = \
+        saved_draft[0], saved_draft[1], saved_draft[2], saved_draft[3]
+    controller.refresh_run()
+
     # ---------- projects window ----------
     with state.lock:
         for n in range(70):

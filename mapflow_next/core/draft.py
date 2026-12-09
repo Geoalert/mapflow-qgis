@@ -14,6 +14,8 @@ from .models import BillingType, DataProvider, Model, Project, UserStatus
 from .tile_layers import TileOffer, TileParams, nearest_zoom, user_defined
 
 MIN_BILLED_AREA_KM2 = 1.0
+# The imagery kinds a processing with several sources takes (the server refuses the others)
+MULTI_SOURCE_KINDS = frozenset({"provider", "tile"})
 MIN_ORDER = "min_order"     # Issue.code: the area is smaller than the imagery's provider sells
 
 
@@ -95,6 +97,20 @@ class ImageryChoice:
         return "My imagery"
 
     @property
+    def allowed_with_several_sources(self) -> bool:
+        return self.kind in MULTI_SOURCE_KINDS
+
+    def same_source(self, other: "ImageryChoice") -> bool:
+        """The server's SOURCES_IDENTICAL rule: the same provider at the same zoom, or the same tile address."""
+        if self.kind != other.kind:
+            return False
+        if self.kind == "provider":
+            return self.provider.name == other.provider.name and self.zoom == other.zoom
+        if self.kind == "tile":
+            return self.tile_params.url == other.tile_params.url
+        return False
+
+    @property
     def price_per_km2(self) -> Optional[float]:
         """Known locally for basemaps; your own imagery is free; catalog prices come from /cost."""
         if self.kind == "provider" and self.provider:
@@ -170,6 +186,7 @@ class Issue:
     # "pricing" or "support". The form knows the addresses.
     links: Tuple[Tuple[str, str], ...] = ()
     code: str = ""  # what kind of issue, where the form offers a fix of its own: MIN_ORDER
+    sources: Tuple[int, ...] = ()   # the sources (indexes) an imagery issue is about, for the group of each
 
 
 @dataclass
@@ -213,6 +230,41 @@ class RunDraft:
         choices = [self.imagery] + list(self.extra_imagery)
         return (choices + [None] * self.source_count)[:max(self.source_count, 1)]
 
+    def source(self, index: int) -> Optional[ImageryChoice]:
+        """The choice of source `index`; `None` when not chosen or outside the model."""
+        if index < 0 or index >= self.source_count:
+            return None
+        return self.source_choices()[index]
+
+    def set_source(self, index: int, choice: Optional[ImageryChoice]) -> None:
+        """Source 0 is `imagery`, the others `extra_imagery`. An index outside the model changes nothing."""
+        if index < 0 or index >= self.source_count:
+            return
+        if index == 0:
+            self.imagery = choice
+            return
+        while len(self.extra_imagery) < index:
+            self.extra_imagery.append(None)
+        self.extra_imagery[index - 1] = choice
+
+    def fit_sources(self) -> None:
+        """Make the choices fit the model. One source: no extra sources. Several: as many extra sources as the
+        model has, and a kind the server refuses (My imagery, catalog) becomes "not chosen". Idempotent."""
+        if self.source_count == 1:
+            self.extra_imagery = []
+            return
+        self.extra_imagery = list(self.extra_imagery)[:self.source_count - 1]
+        if self.imagery is not None and not self.imagery.allowed_with_several_sources:
+            self.imagery = None
+        self.extra_imagery = [c if c is not None and c.allowed_with_several_sources else None
+                              for c in self.extra_imagery]
+
+    def duplicate_sources(self) -> List[Tuple[int, int]]:
+        """Pairs (i, j), i < j, of sources that are the same imagery."""
+        choices = self.source_choices()
+        return [(i, j) for i in range(len(choices)) for j in range(i + 1, len(choices))
+                if choices[i] is not None and choices[j] is not None and choices[i].same_source(choices[j])]
+
     def default_name(self) -> str:
         parts = [self.model.short_name if self.model else "Processing"]
         if self.aoi:
@@ -225,7 +277,11 @@ class RunDraft:
     def estimate(self) -> Optional[Estimate]:
         if not self.model or not self.aoi:
             return None
-        imagery_price = self.imagery.price_per_km2 if self.imagery else None
+        if self.source_count > 1:
+            prices = [c.price_per_km2 if c else None for c in self.source_choices()]
+            imagery_price = None if any(p is None for p in prices) else sum(prices)
+        else:
+            imagery_price = self.imagery.price_per_km2 if self.imagery else None
         return Estimate(billed_km2=max(self.processed_area.area_km2, MIN_BILLED_AREA_KM2),
                         model_price=self.model.base_price,
                         options_price=self.model.price(self.options) - self.model.base_price,
@@ -259,8 +315,16 @@ class RunDraft:
                                            f"(this layer has {area.polygons})."))
         if self.source_count > 1:
             for i, choice in enumerate(self.source_choices()):
+                title = self.model.source_title(i)
                 if choice is None:
-                    found.append(Issue("imagery", f"Choose imagery for source {i + 1}."))
+                    found.append(Issue("imagery", f"Choose imagery for {title}.", sources=(i,)))
+                elif not choice.allowed_with_several_sources:
+                    found.append(Issue("imagery", f"{title}: choose a data provider or a QGIS tile layer.",
+                                       sources=(i,)))
+            for i, j in self.duplicate_sources():
+                found.append(Issue("imagery", f"{self.model.source_title(i)} and {self.model.source_title(j)} are "
+                                              "the same imagery. Choose a different one for each image.",
+                                   sources=(i, j)))
         if not self.imagery:
             if self.source_count == 1:
                 found.append(Issue("imagery", "Choose imagery."))
@@ -292,6 +356,10 @@ class RunDraft:
 
     def min_order(self, status=None) -> Tuple[float, str]:
         """(km², source name): the smallest order the chosen imagery's provider sells; 0 when it has no minimum."""
+        if self.source_count > 1:
+            found = [(c.provider.min_area_km2, c.source_name) for c in self.source_choices()
+                     if c is not None and c.kind == "provider" and c.provider]
+            return max(found, key=lambda pair: pair[0], default=(0.0, ""))
         if not self.imagery:
             return 0.0, ""
         minimum = self.imagery.min_area_km2

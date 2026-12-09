@@ -22,7 +22,7 @@ from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
-from .core.models import (HOME, MODEL_NOT_LINKED, BillingType, CatalogImage, Processing,
+from .core.models import (HOME, MODEL_NOT_LINKED, BillingType, CatalogImage, CostDetails, Processing,
                           SourceInfo, StorageLimits, UserStatus)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
@@ -45,7 +45,7 @@ from .ui.move_dialog import MoveDialog
 from .ui.projects_dialog import ProjectsDialog
 from .ui.feedback_dialog import FeedbackDialog
 from .ui.rename_dialog import RenameDialog
-from .ui.run_page import CostView, ImageryRow
+from .ui.run_page import CostView, ImageryRow, SourceGroupView
 from .ui.settings_dialog import SettingsDialog
 from .ui.tile_login_alert import ask_tile_login
 from .ui.start_page import plain, scenario_pixmap
@@ -53,6 +53,7 @@ from .ui.start_page import plain, scenario_pixmap
 VECTOR_FILTER = "Vector files (*.geojson *.json *.gpkg *.shp *.kml *.kmz *.gml);;All files (*)"
 
 
+SEVERAL_SOURCES_HINT = "Not available yet for a model with several images."
 TILE_GROUP = "QGIS tile layers"          # the heading of the tile layers among the imagery rows
 PROJECTS_WINDOW_PAGE = 24        # eight rows of three tiles
 EXTENT_PROPERTY = "mapflow_next/extent_of"   # on an area layer made from My imagery: the imagery's name
@@ -77,6 +78,9 @@ class Controller(QObject):
         self.chosen_image: Optional[CatalogImage] = None
         self._restored_image: Optional[CatalogImage] = None     # chosen_image when Run again made it (no search data)
         self.server_cost: Optional[int] = None
+        self.cost_details: Optional[CostDetails] = None      # the parts of the cost of a model with several sources
+        # The zoom chosen per source of a model with several sources, by (source index, row key)
+        self.source_zoom: Dict[Tuple[int, str], int] = {}
         self.cost_error = ""
         self.cost_token = 0
         self.starting = False
@@ -163,6 +167,8 @@ class Controller(QObject):
         run.areaAction.connect(self.on_area_action)
         run.imageryChosen.connect(self.on_imagery)
         run.zoomChosen.connect(self.on_zoom)
+        run.sourceChosen.connect(self.on_source_imagery)
+        run.sourceZoomChosen.connect(self.on_source_zoom)
         run.mosaicPickRequested.connect(guarded(lambda *_: self.pick_my_imagery()))
         run.catalogRemoved.connect(self.on_catalog_removed)
         run.previewRequested.connect(self.preview_imagery)
@@ -222,6 +228,7 @@ class Controller(QObject):
         p.finished.connect(self.on_finished)
         p.failed.connect(self.on_failed)
         p.costReady.connect(self.on_cost)
+        p.costDetailsReady.connect(self.on_cost_details)
         p.actionFailed.connect(guarded(lambda text: self.notify(text, Qgis.MessageLevel.Warning)))
         p.listFailed.connect(guarded(lambda text: self.notify(text, Qgis.MessageLevel.Warning)))
         p.projectGone.connect(self.on_project_gone)
@@ -830,6 +837,7 @@ class Controller(QObject):
         if model is None:
             return
         self.draft.model = model
+        self.draft.fit_sources()        # source 0 stays when the new model takes it; the other sources go
         self.draft.options = set()
         scenario = self.catalogue.get(self.draft.scenario_id)
         if scenario:
@@ -1069,6 +1077,37 @@ class Controller(QObject):
             self.draft.imagery = ImageryChoice.from_provider(provider, int(zoom))
         self.refresh_run()
 
+    def _source_choice(self, index: int, key: str, zoom: Optional[int]) -> Optional[ImageryChoice]:
+        """The imagery of source `index` for a row key (`provider:<name>` or `tile:<layer id>`), at `zoom` or the
+        zoom last chosen for that row of that source. None for another key or imagery that is not available."""
+        name = key.split(":", 1)[1] if ":" in key else ""
+        zoom = zoom if zoom is not None else self.source_zoom.get((index, key))
+        if key.startswith("provider:"):
+            status = self.session.status
+            provider = next((p for p in status.data_providers if p.name == name), None) if status else None
+            return ImageryChoice.from_provider(provider, zoom) if provider else None
+        if key.startswith("tile:"):
+            offer = self._tile_offer(name)
+            return ImageryChoice.from_tile(offer, zoom) if offer is not None and offer.usable else None
+        return None
+
+    @guarded
+    def on_source_imagery(self, index: int, key: str) -> None:
+        """A row chosen in the group of source `index` (a model with several sources)."""
+        choice = self._source_choice(index, key, None)
+        if choice is not None:
+            self.source_zoom[(index, key)] = choice.zoom
+            self.draft.set_source(index, choice)
+            self.refresh_run()
+
+    @guarded
+    def on_source_zoom(self, index: int, key: str, zoom: int) -> None:
+        choice = self._source_choice(index, key, int(zoom))
+        if choice is not None:
+            self.source_zoom[(index, key)] = choice.zoom
+            self.draft.set_source(index, choice)
+            self.refresh_run()
+
     # ---------- QGIS tile layers as imagery ----------
 
     def _tile_offers(self) -> List[TileOffer]:
@@ -1099,7 +1138,13 @@ class Controller(QObject):
         if not offer.usable:
             self.notify(f"Mapflow can't use the tile layer “{offer.name}”. {offer.reason}", Qgis.MessageLevel.Warning)
             return
-        self.draft.imagery = ImageryChoice.from_tile(offer, self.tile_zoom.get(layer_id))
+        if self.draft.source_count > 1:
+            # the first source without imagery gets the layer (source 0 when all have some)
+            index = next((i for i, c in enumerate(self.draft.source_choices()) if c is None), 0)
+            zoom = self.source_zoom.get((index, f"tile:{layer_id}"), self.tile_zoom.get(layer_id))
+            self.draft.set_source(index, ImageryChoice.from_tile(offer, zoom))
+        else:
+            self.draft.imagery = ImageryChoice.from_tile(offer, self.tile_zoom.get(layer_id))
         self._imagery_to_choose = False
         self.content.open_run()
         self.refresh_run()
@@ -1129,11 +1174,25 @@ class Controller(QObject):
         if not self._stopped:
             self.refresh_run()
 
-    def _sync_tile_choice(self, offers: List[TileOffer]) -> str:
+    def _sync_tile_choices(self, offers: List[TileOffer]) -> List[Issue]:
+        """`_sync_tile_choice` for every source that has a tile layer: the issues, in index order. With several
+        sources, the text starts with the source's title."""
+        problems = []
+        for index, choice in enumerate(self.draft.source_choices()):
+            if choice is None or choice.kind != "tile":
+                continue
+            problem = self._sync_tile_choice(offers, index)
+            if problem:
+                several = self.draft.source_count > 1
+                problems.append(Issue("imagery", f"{self.draft.model.source_title(index)}: {problem}" if several
+                                      else problem, sources=(index,)))
+        return problems
+
+    def _sync_tile_choice(self, offers: List[TileOffer], index: int = 0) -> str:
         """The chosen tile layer as the project has it now: its name, zoom range and address are read again.
         Returns the reason it cannot be used any more ("" when it can). The choice is never replaced by other
         imagery."""
-        choice = self.draft.imagery
+        choice = self.draft.source(index) if index else self.draft.imagery
         offer = next((o for o in offers if o.layer_id == choice.tile_layer_id), None)
         if offer is None:
             return f"The layer “{choice.tile_name}” is no longer in the project. Choose the imagery again."
@@ -1141,7 +1200,7 @@ class Controller(QObject):
             return f"The layer “{offer.name}” can't be used now. {offer.reason}"
         fresh = ImageryChoice.from_tile(offer, choice.zoom)
         if fresh != choice:
-            self.draft.imagery = fresh
+            self.draft.set_source(index, fresh)
         return ""
 
     def _ask_tile_login(self, layer_name: str) -> Tuple[bool, bool]:
@@ -1394,6 +1453,7 @@ class Controller(QObject):
 
     def _refresh_run(self, keep_name: bool) -> None:
         run = self.content.run
+        self.draft.fit_sources()
         if self.draft.imagery and self.draft.imagery.kind == "my_imagery":
             self._last_mosaic_id = self.draft.imagery.mosaic_id
         project, status = self.session.project, self.session.status
@@ -1449,23 +1509,26 @@ class Controller(QObject):
             run.set_area("", "Pick a polygon layer, draw the area, or use the map view.")
         run.set_area_hint(*self._area_hint(outside, area_issue, min_order))
 
-        rows, selected = self._imagery_rows(status, credits_billing, offers)
-        imagery_issue = next((i.text for i in issues if i.field == "imagery" and self.draft.imagery), "")
         hint = f"Recommended for this scenario: {scenario.best_short}" if scenario and scenario.best_short else ""
-        run.set_imagery(rows, selected, hint, imagery_issue)
-        run.set_steps(self.draft.model is not None, bool(self.draft.aoi and not area_issue),
-                      bool(self.draft.imagery and not imagery_issue))
+        if self.draft.source_count > 1:
+            run.set_source_groups(self._source_groups(status, credits_billing, offers, issues), hint)
+            imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
+            imagery_done = all(self.draft.source_choices()) and not imagery_issue
+        else:
+            rows, selected = self._imagery_rows(status, credits_billing, offers)
+            imagery_issue = next((i.text for i in issues if i.field == "imagery" and self.draft.imagery), "")
+            run.set_imagery(rows, selected, hint, imagery_issue)
+            imagery_done = bool(self.draft.imagery and not imagery_issue)
+        run.set_steps(self.draft.model is not None, bool(self.draft.aoi and not area_issue), imagery_done)
         run.set_cost(self._cost_view(status), credits_billing)
         run.set_issues(issues, self.starting)
         self._maybe_request_cost(issues, status)
 
     def _issues(self, project, status, offers: Optional[List[TileOffer]] = None) -> List[Issue]:
-        problem = ""
-        if self.draft.imagery is not None and self.draft.imagery.kind == "tile":
-            problem = self._sync_tile_choice(self._tile_offers() if offers is None else offers)
+        self.draft.fit_sources()
+        problems = self._sync_tile_choices(self._tile_offers() if offers is None else offers)
         issues = self.draft.issues(project, status, self.server_cost)
-        if problem:
-            issues.append(Issue("imagery", problem))
+        issues.extend(problems)
         choice = self.draft.imagery
         mosaic = self.imagery.get_mosaic(choice.mosaic_id) if choice and choice.kind == "my_imagery" else None
         if mosaic is not None and not choice.image_ids and self._empty_collection(mosaic):
@@ -1517,20 +1580,9 @@ class Controller(QObject):
                                    pick="" if uploading else "Add imagery…",
                                    price="Free" if credits_billing else ""))
         for provider in (status.data_providers if status else []):
-            chosen = bool(choice and choice.kind == "provider" and choice.provider.name == provider.name)
-            zoom = choice.zoom if chosen else provider.nearest_zoom(self.provider_zoom.get(provider.name, recommended))
-            price = provider.price_at(zoom)
-            star = recommended if recommended in provider.zooms else None
-            meta = _zoom_meta(zoom)
-            if star and zoom == star:
-                meta += " · recommended"
-            note = f"z{star} recommended" if star and zoom != star else ""
-            rows.append(ImageryRow(key=f"provider:{provider.name}", title=provider.display_name, meta=meta, note=note,
-                                   price=(f"+{formatting.per_km2(price)}" if price else "Free")
-                                   if credits_billing else "",
-                                   zooms=provider.zooms, zoom=zoom, recommended_zoom=star,
-                                   previewable=bool(provider.preview_url),
-                                   previewing=self._previewing(choice) if chosen else None))
+            row, chosen = self._provider_row(provider, choice, self.provider_zoom.get(provider.name), recommended,
+                                             credits_billing, preview=True)
+            rows.append(row)
             if chosen:
                 selected = rows[-1].key
         if self.chosen_image:
@@ -1548,20 +1600,81 @@ class Controller(QObject):
             if choice and choice.kind == "catalog":
                 selected = "catalog"
         for offer in offers:
-            if not offer.usable:
-                rows.append(ImageryRow(key=f"tile:{offer.layer_id}", title=offer.name, meta=offer.reason,
-                                       group=TILE_GROUP, disabled=True))
-                continue
-            zooms = offer.params.zooms
-            chosen = bool(choice and choice.kind == "tile" and choice.tile_layer_id == offer.layer_id)
-            zoom = choice.zoom if chosen else nearest_zoom(zooms, self.tile_zoom.get(offer.layer_id))
-            meta = f"zoom {zooms[0]}–{zooms[-1]}" + (f" · {_zoom_meta(zoom)}" if _zoom_meta(zoom) else "")
-            rows.append(ImageryRow(key=f"tile:{offer.layer_id}", title=offer.name, meta=meta,
-                                   price="In estimate" if credits_billing else "", zooms=list(zooms), zoom=zoom,
-                                   group=TILE_GROUP))
+            row, chosen = self._tile_row(offer, choice, self.tile_zoom.get(offer.layer_id), credits_billing)
+            rows.append(row)
             if chosen:
                 selected = rows[-1].key
         return rows, selected
+
+    def _provider_row(self, provider, choice: Optional[ImageryChoice], stored_zoom: Optional[int],
+                      recommended: Optional[int], credits_billing: bool, preview: bool):
+        """(the row of a data provider, whether `choice` is it). `stored_zoom`: the zoom last chosen for the row."""
+        chosen = bool(choice and choice.kind == "provider" and choice.provider.name == provider.name)
+        zoom = choice.zoom if chosen else provider.nearest_zoom(stored_zoom if stored_zoom is not None
+                                                                else recommended)
+        price = provider.price_at(zoom)
+        star = recommended if recommended in provider.zooms else None
+        meta = _zoom_meta(zoom)
+        if star and zoom == star:
+            meta += " · recommended"
+        note = f"z{star} recommended" if star and zoom != star else ""
+        row = ImageryRow(key=f"provider:{provider.name}", title=provider.display_name, meta=meta, note=note,
+                         price=(f"+{formatting.per_km2(price)}" if price else "Free") if credits_billing else "",
+                         zooms=provider.zooms, zoom=zoom, recommended_zoom=star,
+                         previewable=bool(provider.preview_url) and preview,
+                         previewing=self._previewing(choice) if chosen and preview else None)
+        return row, chosen
+
+    def _tile_row(self, offer: TileOffer, choice: Optional[ImageryChoice], stored_zoom: Optional[int],
+                  credits_billing: bool):
+        """(the row of a QGIS tile layer, whether `choice` is it)."""
+        if not offer.usable:
+            return ImageryRow(key=f"tile:{offer.layer_id}", title=offer.name, meta=offer.reason,
+                              group=TILE_GROUP, disabled=True), False
+        zooms = offer.params.zooms
+        chosen = bool(choice and choice.kind == "tile" and choice.tile_layer_id == offer.layer_id)
+        zoom = choice.zoom if chosen else nearest_zoom(zooms, stored_zoom)
+        meta = f"zoom {zooms[0]}–{zooms[-1]}" + (f" · {_zoom_meta(zoom)}" if _zoom_meta(zoom) else "")
+        return ImageryRow(key=f"tile:{offer.layer_id}", title=offer.name, meta=meta,
+                          price="In estimate" if credits_billing else "", zooms=list(zooms), zoom=zoom,
+                          group=TILE_GROUP), chosen
+
+    def _source_group_rows(self, index: int, status: Optional[UserStatus], credits_billing: bool,
+                           offers: List[TileOffer]):
+        """The rows of source `index` of a model with several sources: My imagery and the catalog image disabled
+        (with the reason), the data providers, the QGIS tile layers. No preview eye. Returns (rows, selected)."""
+        choice = self.draft.source(index)
+        recommended = self.preferred_zoom or recommended_zoom(self.catalogue.get(self.draft.scenario_id))
+        rows, selected = [], None
+        rows.append(ImageryRow(key="mosaic", title="My imagery", meta=SEVERAL_SOURCES_HINT, disabled=True))
+        for provider in (status.data_providers if status else []):
+            key = f"provider:{provider.name}"
+            row, chosen = self._provider_row(provider, choice, self.source_zoom.get((index, key)), recommended,
+                                             credits_billing, preview=False)
+            rows.append(row)
+            if chosen:
+                selected = key
+        if self.chosen_image:
+            rows.append(ImageryRow(key="catalog", title=self._catalog_choice(self.chosen_image).label,
+                                   meta=SEVERAL_SOURCES_HINT, disabled=True))
+        for offer in offers:
+            row, chosen = self._tile_row(offer, choice, self.source_zoom.get((index, f"tile:{offer.layer_id}")),
+                                         credits_billing)
+            rows.append(row)
+            if chosen:
+                selected = row.key
+        return rows, selected
+
+    def _source_groups(self, status: Optional[UserStatus], credits_billing: bool, offers: List[TileOffer],
+                       issues: List[Issue]) -> List[SourceGroupView]:
+        """One group per source in index order, titled with the WD's label. A group's error is the first imagery
+        issue about its source."""
+        groups = []
+        for index in range(self.draft.source_count):
+            rows, selected = self._source_group_rows(index, status, credits_billing, offers)
+            error = next((i.text for i in issues if i.field == "imagery" and index in i.sources), "")
+            groups.append(SourceGroupView(self.draft.model.source_title(index), rows, selected, error))
+        return groups
 
     def _previewing(self, choice: Optional[ImageryChoice]) -> Optional[bool]:
         """Whether the eye shows the chosen imagery's preview as on the map (None: no preview layer)."""
@@ -1598,6 +1711,9 @@ class Controller(QObject):
             view.balance = f"Balance after run: {status.remaining_credits - cost:,} credits"
         if self.cost_error:
             view.formula = self.cost_error
+        if self.draft.source_count > 1 and self.cost_details is not None:
+            titles = [self.draft.model.source_title(i) for i in range(self.draft.source_count)]
+            view.by_source = formatting.cost_lines_by_source(titles, self.cost_details)
         return view
 
     def _maybe_request_cost(self, issues, status: Optional[UserStatus]) -> None:
@@ -1608,11 +1724,11 @@ class Controller(QObject):
             return
         area = self.draft.processed_area          # for My imagery, the part inside the imagery
         key = (self.draft.model.id, tuple(sorted(self.draft.options)), area.area_km2,
-               str(area.geometry)[:200], self.draft.imagery.identity)
+               str(area.geometry)[:200], tuple(c.identity for c in self.draft.source_choices()))
         if key == getattr(self, "_cost_key", None):
             return
         self._cost_key = key
-        self.server_cost, self.cost_error = None, ""
+        self.server_cost, self.cost_details, self.cost_error = None, None, ""
         self.cost_token += 1
         self.processings.request_cost(self.draft, self.cost_token)
 
@@ -1621,6 +1737,17 @@ class Controller(QObject):
         if token != self.cost_token:
             return
         self.server_cost = value
+        self.cost_details = None
+        self.cost_error = self._cost_error_text(error) if error else ""
+        self.refresh_run(keep_name=True)
+
+    @guarded
+    def on_cost_details(self, token: int, details: Optional[CostDetails], error: str) -> None:
+        """The answer of a model with several sources: the total is the cost, the parts are shown per source."""
+        if token != self.cost_token:
+            return
+        self.cost_details = details
+        self.server_cost = details.total if details is not None else None
         self.cost_error = self._cost_error_text(error) if error else ""
         self.refresh_run(keep_name=True)
 
@@ -1630,6 +1757,8 @@ class Controller(QObject):
         lowered = error.lower()
         if "not found" not in lowered and "404" not in lowered and "notfound" not in lowered:
             return f"Cost check: {error}"
+        if self.draft.source_count > 1:
+            return "A chosen imagery source is no longer available. Check each image."
         kind = self.draft.imagery.kind if self.draft.imagery else ""
         return {"my_imagery": "This My imagery collection or image is no longer there. Choose the imagery again.",
                 "catalog": "This catalog image is no longer available. Search the catalog and choose another.",
@@ -1647,7 +1776,11 @@ class Controller(QObject):
             return
         credentials, skip_alert = None, False
         choice = self.draft.imagery
-        if choice is not None and choice.kind == "tile" and choice.tile_params.has_login:
+        if self.draft.source_count > 1:
+            credentials, skip_alert = self._several_credentials()
+            if credentials is None:
+                return
+        elif choice is not None and choice.kind == "tile" and choice.tile_params.has_login:
             # The login leaves the machine with the processing: the user agrees first, unless they chose not to be
             # asked again. Cancel changes nothing.
             if not self.settings.flag(SKIP_TILE_LOGIN_ALERT):
@@ -1665,6 +1798,28 @@ class Controller(QObject):
         if skip_alert:
             # Stored last: a login that could not be read sends nothing, so it must not turn the alert off
             self.settings.setValue(SKIP_TILE_LOGIN_ALERT, True)
+
+    def _several_credentials(self) -> Tuple[Optional[Dict[int, Tuple[str, str]]], bool]:
+        """The logins of the tile layers of a model with several sources, {source index: (login, password)}, and
+        whether the user chose not to be asked again. One alert per layer with a login; cancel (or a login that
+        can't be read) gives None and nothing starts."""
+        found: Dict[int, Tuple[str, str]] = {}
+        skip_alert = False
+        for index, choice in enumerate(self.draft.source_choices()):
+            if choice is None or choice.kind != "tile" or not choice.tile_params.has_login:
+                continue
+            if not self.settings.flag(SKIP_TILE_LOGIN_ALERT):
+                send, skip = self._ask_tile_login(choice.tile_name)
+                if not send:
+                    return None, False
+                skip_alert = skip_alert or skip
+            login = self.layers.tile_credentials(choice.tile_layer_id)
+            if login is None:
+                self.notify(f"The login of the layer “{choice.tile_name}” could not be read.",
+                            Qgis.MessageLevel.Warning)
+                return None, False
+            found[index] = login
+        return found, skip_alert
 
     @guarded
     def on_started(self, processing: Optional[Processing]) -> None:
@@ -1957,20 +2112,21 @@ class Controller(QObject):
         restoring = self._restoring
         self.draft.imagery = None
         self.draft.extra_imagery = []
-        # A processing with several sources comes back with its first source only: the run form for several
-        # sources is a later task.
-        source, status = (processing.sources[0].info if processing.is_multi_source else processing.source,
-                          self.session.status)
-        if processing.is_multi_source:
+        source = processing.sources[0].info if processing.is_multi_source else processing.source
+        several = bool(model and processing.is_multi_source and model.source_count == len(processing.sources))
+        if processing.is_multi_source and not several:
+            # the model is gone or has another number of sources: only the first one comes back
             gone.append("the other sources can't be chosen again here")
-        if source.kind == "provider" and status:
-            provider = next((p for p in status.data_providers if p.name == source.provider), None)
-            if provider:
-                self.provider_zoom[provider.name] = source.zoom or provider.nearest_zoom(None)
-                self.draft.imagery = ImageryChoice.from_provider(provider, source.zoom)
-            else:
-                gone.append(f"the imagery source “{_provider_name(source.provider) or 'of that run'}” is no "
-                            "longer available to you")
+        if several:
+            for index, item in enumerate(processing.sources):
+                reason = (self._restore_source(index, item.info) if item.info.kind in ("provider", "custom")
+                          else "its imagery can't be chosen again here")
+                if reason:
+                    gone.append(f"source {model.source_title(index)}: {reason}")
+        elif source.kind in ("provider", "custom"):
+            reason = self._restore_source(0, source)
+            if reason:
+                gone.append(reason)
         elif source.kind == "my_imagery" and (source.mosaic_id or source.image_ids):
             self._restore_my_imagery(source.mosaic_id, source.image_ids[0] if source.image_ids else None,
                                      restoring)
@@ -1979,14 +2135,6 @@ class Controller(QObject):
             self.chosen_image = self._restored_catalog_image(source)
             self.draft.imagery = self._catalog_choice(self.chosen_image)
             self.render_search_results()
-        elif source.kind == "custom" and source.url:
-            # The QGIS tile layer of the project with the same address and source type
-            offer = match_offer(self._tile_offers(), source.url, source.source_type)
-            if offer is not None:
-                self.draft.imagery = ImageryChoice.from_tile(offer, source.zoom)
-                self.tile_zoom[offer.layer_id] = self.draft.imagery.zoom
-            else:
-                gone.append("its QGIS tile layer is not in this project")
         else:
             gone.append("its imagery can't be chosen again here")
         if self.chosen_image is not None and (self.draft.imagery is None or self.draft.imagery.kind != "catalog"):
@@ -2026,6 +2174,37 @@ class Controller(QObject):
                                                            Qgis.MessageLevel.Warning))
         self.content.open_run()
         self.refresh_run()
+
+    def _restore_source(self, index: int, source: SourceInfo) -> str:
+        """The imagery of source `index` of an earlier processing, as far as it is a data provider or a QGIS tile
+        layer of this project: set in the draft, with its zoom remembered. Returns why it can't be, "" when it is."""
+        status = self.session.status
+        several = self.draft.source_count > 1
+        if source.kind == "provider" and status:
+            provider = next((p for p in status.data_providers if p.name == source.provider), None)
+            if provider is None:
+                return (f"the imagery source “{_provider_name(source.provider) or 'of that run'}” is no "
+                        "longer available to you")
+            zoom = source.zoom or provider.nearest_zoom(None)
+            if several:
+                self.source_zoom[(index, f"provider:{provider.name}")] = zoom
+            else:
+                self.provider_zoom[provider.name] = zoom
+            self.draft.set_source(index, ImageryChoice.from_provider(provider, source.zoom))
+            return ""
+        if source.kind == "custom" and source.url:
+            # The QGIS tile layer of the project with the same address and source type
+            offer = match_offer(self._tile_offers(), source.url, source.source_type)
+            if offer is None:
+                return "its QGIS tile layer is not in this project"
+            choice = ImageryChoice.from_tile(offer, source.zoom)
+            if several:
+                self.source_zoom[(index, f"tile:{offer.layer_id}")] = choice.zoom
+            else:
+                self.tile_zoom[offer.layer_id] = choice.zoom
+            self.draft.set_source(index, choice)
+            return ""
+        return "its imagery can't be chosen again here"
 
     def _restore_my_imagery(self, mosaic_id: Optional[str], image_id: Optional[str], restoring: int,
                             image=None) -> None:

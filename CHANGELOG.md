@@ -1,4 +1,5 @@
 ## 4.0.0
+    - Processing form: choose one imagery source for each source of a multi-source model
     - A new plugin, Mapflow Next, replaces the 3.x code base in this repository. It is built around one flow: model, area, imagery, processing, results
     - Runs in QGIS 3.28 and later and in QGIS 4 (Qt 6)
     - Installs next to the 3.x Mapflow plugin. Its settings are not carried over: sign in again, and set the output folder again if you changed it

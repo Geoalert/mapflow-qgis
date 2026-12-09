@@ -307,6 +307,39 @@ def _run():
     run.set_issues([Issue("area", "Choose an area")], False)
     check(not run.run_button.isEnabled(), "an issue disables Run")
 
+    # a model with several sources: one group for each, rows, a disabled row, an error, the cost of each source
+    from mapflow_next.ui.run_page import SourceGroupView
+    chosen_sources = recorder(run.sourceChosen)
+    zoomed_sources = recorder(run.sourceZoomChosen)
+    mine = ImageryRow(key="mosaic", title="My imagery", meta="Not available yet for a model with several images.",
+                      disabled=True)
+    provider = ImageryRow(key="provider:mapbox", title="Mapbox Satellite", meta="z18", price="Free",
+                          zooms=[17, 18, 19], zoom=18)
+    layer_row = ImageryRow(key="tile:l1", title="Tiles XYZ", meta="zoom 2–17", zooms=[2, 17], zoom=17,
+                           group="QGIS tile layers")
+    run.set_source_groups([SourceGroupView("before", [mine, provider, layer_row], "provider:mapbox"),
+                           SourceGroupView("after", [mine, provider, layer_row], None, "Choose imagery for after.")],
+                          "A hint")
+    run.set_cost(CostView(value="70 credits", by_source=["before: 10 credits", "after: 30 credits",
+                                                         "Processing: 30 credits"]), True)
+    spin()
+    check([t.text() for t in run.source_group_titles] == ["before", "after"]
+          and [len(rows_) for rows_ in run.source_group_rows] == [3, 3]
+          and not run.source_group_rows[0][0].isEnabled() and not run.find_link.isVisibleTo(run)
+          and run.cost_sources.text().count("\n") == 2,
+          "several sources: a group for each source, My imagery disabled, the cost of each source")
+    run.source_group_rows[1][1].clicked.emit()
+    from PyQt6.QtWidgets import QComboBox
+    zoom_box = run.source_group_rows[1][1].findChildren(QComboBox)[0]
+    zoom_box.setCurrentIndex(2)
+    zoom_box.activated.emit(2)
+    check(chosen_sources == [(1, "provider:mapbox")] and zoomed_sources == [(1, "provider:mapbox", 19)],
+          "a row of a group says which source it is for")
+    run.set_imagery(rows, "provider:mapbox")
+    spin()
+    check(not run.source_group_titles and run.find_link.isVisibleTo(run) and not run.groups_box.count(),
+          "one source again: the groups are gone and the search link is back")
+
 
 @step("tile login alert")
 def _tile_alert():

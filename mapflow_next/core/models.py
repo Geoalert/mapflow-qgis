@@ -98,6 +98,11 @@ class WorkflowSource:
     index: int
     label: Optional[str] = None
 
+    @property
+    def title(self) -> str:
+        """What the form calls this source: the WD's label, or "Image 1", "Image 2", … (1-based)."""
+        return self.label or f"Image {self.index + 1}"
+
     @classmethod
     def list_from_api(cls, items: Any) -> List["WorkflowSource"]:
         """`sources: [{index, label}]` in index order. A missing or invalid list (an old server) is one source."""
@@ -129,6 +134,11 @@ class Model:
     def source_count(self) -> int:
         """How many imagery sources a processing of this model needs (1 when the server sends no list)."""
         return max(1, len(self.sources))
+
+    def source_title(self, index: int) -> str:
+        """The title of source `index` (see `WorkflowSource.title`); "Image N" for an index outside the list."""
+        source = next((s for s in self.sources if s.index == index), None)
+        return source.title if source else f"Image {index + 1}"
 
     @classmethod
     def from_api(cls, data: dict) -> "Model":
