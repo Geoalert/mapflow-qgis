@@ -3196,7 +3196,7 @@ def test_issues_of_a_several_source_draft():
     draft = _labelled_draft(["before", "after"])
     assert texts(draft) == []
     draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
-    assert texts(draft) == ["after: choose a data provider or a QGIS tile layer."]
+    assert texts(draft) == ["after: Choose a data provider or a QGIS tile layer."]
     draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
     assert texts(draft) == ["before and after are the same imagery. Choose a different one for each image."]
     draft.extra_imagery = [None]

@@ -8232,6 +8232,19 @@ def main():
     def group_row(index, title):
         return next((r for r in run.source_group_rows[index] if r.title.text() == title), None)
 
+    def click_row(index, title):
+        """A real click on the row of a group: row.clicked → run page signal → controller slot."""
+        row = group_row(index, title)
+        check(row is not None, f"SEVERAL SOURCES: group {index} has the row {title!r}")
+        QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+
+    def pick_zoom(index, title, zoom):
+        """The user picks a zoom in the row's combo box (the `activated` signal the page listens to)."""
+        combo = group_row(index, title).findChild(QComboBox)
+        position = combo.findData(zoom)
+        combo.setCurrentIndex(position)
+        combo.activated.emit(position)
+
     def fresh_groups(model_id):
         controller.on_model(model_id)
         controller.draft.imagery, controller.draft.extra_imagery = None, []
@@ -8249,20 +8262,22 @@ def main():
     check(all(group_row(i, "Mapbox Satellite") is not None and group_row(i, "Mapbox Satellite").isEnabled()
               for i in range(2)), "…each group lists the data providers")
     check(not run.run_button.isEnabled(), "…Run is off while no source is chosen")
-    controller.on_source_imagery(0, "mosaic")
-    controller.on_source_imagery(1, "catalog")
+    QTest.mouseClick(mine[0], Qt.MouseButton.LeftButton)        # a disabled row does nothing
+    controller.on_source_imagery(1, "catalog")                   # and the controller refuses it too
     check(controller.draft.imagery is None and controller.draft.extra_imagery == [],
           "…My imagery and the catalog image can't be chosen in a group")
-    controller.on_source_imagery(0, "provider:mapbox")
-    controller.on_source_zoom(0, "provider:mapbox", 17)
+    click_row(0, "Mapbox Satellite")
+    pick_zoom(0, "Mapbox Satellite", 17)
     check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
           and any("Choose imagery for after." in w.text() for w in run.findChildren(QLabel)),
           "…Run is off while one group is empty, and that group says so")
-    controller.on_source_imagery(1, "provider:mapbox")
-    controller.on_source_zoom(1, "provider:mapbox", 17)
+    click_row(1, "Mapbox Satellite")
+    pick_zoom(1, "Mapbox Satellite", 17)
     check(not run.run_button.isEnabled() and any("same imagery" in w.text() for w in run.findChildren(QLabel)),
           "…Run is off when both groups have the same provider and zoom")
-    controller.on_source_zoom(1, "provider:mapbox", 18)
+    check(sum(1 for w in run.findChildren(QLabel) if "same imagery" in w.text()) == 1,
+          "…the duplicate error shows once, under the later group")
+    pick_zoom(1, "Mapbox Satellite", 18)
     check(controller.draft.source(0).zoom == 17 and controller.draft.source(1).zoom == 18,
           "…each group keeps its own zoom")
     check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
@@ -8283,18 +8298,19 @@ def main():
     controller.refresh_run()
     check(group_row(1, "Group tiles") is not None and group_row(0, "Group tiles") is not None,
           "…QGIS tile layers are listed in each group")
-    controller.on_source_imagery(1, f"tile:{layer.id()}")
+    click_row(1, "Group tiles")
     check(controller.draft.source(1).kind == "tile" and controller.draft.source(0).kind == "provider"
           and run.group_open((1, controller_module.TILE_GROUP), run._source_groups)
           and not run.group_open((0, controller_module.TILE_GROUP), run._source_groups),
           "…a tile layer is chosen for source 1 only, and only its group's heading is open")
-    controller.on_source_imagery(1, "provider:mapbox")
+    click_row(1, "Mapbox Satellite")
 
     # the request
     starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
-    controller.run()
+    check(run.run_button.isEnabled(), "SEVERAL SOURCES: the Run button is on before the click")
+    run.run_button.click()
     check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
-          "SEVERAL SOURCES: Run starts the processing")
+          "SEVERAL SOURCES: a click on Run starts the processing")
     body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
     check(body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
                                          {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]},

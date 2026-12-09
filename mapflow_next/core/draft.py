@@ -225,6 +225,10 @@ class RunDraft:
     def source_count(self) -> int:
         return self.model.source_count if self.model else 1
 
+    def titled(self, index: int, text: str) -> str:
+        """`text` about the source at `index`: with several sources it starts with the source's title."""
+        return f"{self.model.source_title(index)}: {text}" if self.source_count > 1 else text
+
     def source_choices(self) -> List[Optional[ImageryChoice]]:
         """The imagery of every source in index order, `None` for one not chosen yet."""
         choices = [self.imagery] + list(self.extra_imagery)
@@ -319,7 +323,7 @@ class RunDraft:
                 if choice is None:
                     found.append(Issue("imagery", f"Choose imagery for {title}.", sources=(i,)))
                 elif not choice.allowed_with_several_sources:
-                    found.append(Issue("imagery", f"{title}: choose a data provider or a QGIS tile layer.",
+                    found.append(Issue("imagery", self.titled(i, "Choose a data provider or a QGIS tile layer."),
                                        sources=(i,)))
             for i, j in self.duplicate_sources():
                 found.append(Issue("imagery", f"{self.model.source_title(i)} and {self.model.source_title(j)} are "

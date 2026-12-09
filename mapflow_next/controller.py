@@ -1183,9 +1183,7 @@ class Controller(QObject):
                 continue
             problem = self._sync_tile_choice(offers, index)
             if problem:
-                several = self.draft.source_count > 1
-                problems.append(Issue("imagery", f"{self.draft.model.source_title(index)}: {problem}" if several
-                                      else problem, sources=(index,)))
+                problems.append(Issue("imagery", self.draft.titled(index, problem), sources=(index,)))
         return problems
 
     def _sync_tile_choice(self, offers: List[TileOffer], index: int = 0) -> str:
@@ -1672,7 +1670,9 @@ class Controller(QObject):
         groups = []
         for index in range(self.draft.source_count):
             rows, selected = self._source_group_rows(index, status, credits_billing, offers)
-            error = next((i.text for i in issues if i.field == "imagery" and index in i.sources), "")
+            # An issue about two groups (the same imagery twice) shows once, under the later one
+            error = next((i.text for i in issues if i.field == "imagery" and i.sources and index == max(i.sources)),
+                         "")
             groups.append(SourceGroupView(self.draft.model.source_title(index), rows, selected, error))
         return groups
 
