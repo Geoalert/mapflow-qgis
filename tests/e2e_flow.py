@@ -3209,25 +3209,43 @@ def check_custom_models(iface, controller, state):
         check(controller.preferred_zoom == 19,
               f"CUSTOM: …at the model's recommended zoom ({controller.preferred_zoom})")
         run = controller.content.run
-        check(wait_until(lambda: run.model_warning.isVisibleTo(run)
-                         and run.model_warning.text.text() == "This model is not linked to this project.", 3)
-              and controller.draft.model.id == "wd-custom-solar",
-              f"CUSTOM: …with a warning that it isn't linked to the project, which doesn't stop the run "
-              f"({run.model_warning.text.text()})")
+        check(not hasattr(run, "model_warning") and controller.draft.model.id == "wd-custom-solar",
+              "CUSTOM: …with no warning that the project doesn't list it: Mapflow runs it all the same")
+        # On Run such a model joins the open project, as Mapflow Web's "Add to project and use" does
+        project = session.project
+        known = list(project.models)
+        try:
+            controller._link_model(project)
+            check(wait_until(lambda: (project.id, "wd-custom-solar") in state.links
+                             and any(m.id == "wd-custom-solar" for m in project.models), 3),
+                  f"CUSTOM: Run links the model to the project ({state.links})")
+            asked = len(state.links)
+            controller._link_model(project)
+            check(len(state.links) == asked, "CUSTOM: …once: a linked model is not linked again")
+            # Who may not change the project's models: nothing is said, and the project is not changed
+            state.link_refusal = "You cannot manage the models of this project"
+            controller.draft.model = next(m for m in controller._models(project) if m.id == "wd-lab-pools")
+            controller._link_model(project)
+            check(wait_until(lambda: any(r[1].endswith("/models/wd-lab-pools") for r in state.requests), 3)
+                  and not any(m.id == "wd-lab-pools" for m in project.models),
+                  "CUSTOM: a refused link changes nothing and stops nothing")
+        finally:
+            state.link_refusal = None
+            project.models[:] = known
+            controller.draft.model = next(m for m in controller._models(project) if m.id == "wd-custom-solar")
         items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
         check(run.model_name.text() == "Model: [custom] Solar farms" or "[custom] Solar farms v2" in items
               or controller.draft.model.name == "[custom] Solar farms",
               f"CUSTOM: the run form holds the model ({run.model_name.text()}, {items})")
-        # A Lab model the project doesn't list is in the run form too, with the same warning (as in Mapflow Web)
+        # A Lab model the project doesn't list is in the run form too (as in Mapflow Web)
         controller.content.open_run()
         ids = [run._model_ids[i] for i in range(run.model_combo.count())]
         check("wd-lab-pools" in ids, f"CUSTOM: the run form lists a Lab model of the status ({ids})")
         run.model_combo.setCurrentIndex(ids.index("wd-lab-pools"))
         run.model_combo.activated.emit(ids.index("wd-lab-pools"))
-        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools"
-                         and run.model_warning.isVisibleTo(run)
-                         and run.model_warning.text.text() == "This model is not linked to this project.", 3),
-              "CUSTOM: …a click on it sets the model, with the not-linked warning")
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools",
+                         3),
+              "CUSTOM: …a click on it sets the model")
         state.status = None
         refresh()
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),

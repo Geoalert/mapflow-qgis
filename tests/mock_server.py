@@ -62,6 +62,8 @@ class State:
         self.extra_mosaics = []            # collections added while the test runs (an empty one)
         self.created_projects = []         # POST /projects
         self.moves = []                    # PUT /processings/{id}: (processing id, body)
+        self.links = []                    # POST /projects/{id}/models/{model id}: (project id, model id)
+        self.link_refusal = None           # a message: POST /projects/{id}/models/{model id} answers 403 with it
         self.renamed_projects = {}         # PUT /projects/{id}: project id → (name, description)
         self.rename_project_requests = []  # …(id, body) of each such request that reached the route
         self.project_refusal = None        # a message: PUT /projects/{id} answers 409 with it
@@ -343,6 +345,13 @@ class Handler(BaseHTTPRequestHandler):
             with self.state.lock:
                 page = [dict(p, starred=True) for p in every if p["id"] in self.state.starred]
             return self._send(200, {"results": page, "total": len(page), "count": len(page)})
+        match = re.fullmatch(r"/projects/([\w-]+)/models/([\w-]+)", path)
+        if method == "POST" and match:
+            if self.state.link_refusal:
+                return self._send(403, {"code": "ACCESS_DENIED", "message": self.state.link_refusal})
+            with self.state.lock:
+                self.state.links.append((match.group(1), match.group(2)))
+            return self._send(200, "OK", "text/plain")
         match = re.fullmatch(r"/projects/([\w-]+)/starred", path)
         if method in ("POST", "DELETE") and match:
             with self.state.lock:

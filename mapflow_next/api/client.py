@@ -92,6 +92,13 @@ class MapflowApi:
         """A project and its processings (DELETE /projects/{id}). The answer is not read."""
         self.http.delete(f"projects/{project_id}", on_success=on_done, on_error=on_error, parse="text")
 
+    def link_model(self, project_id: str, model_id: str, on_done: Callable[[object], None],
+                   on_error: OnError = None) -> None:
+        """POST /projects/{id}/models/{model id}: the model joins the project's workflowDefs, as Mapflow Web's
+        "Add to project and use" does. Only who manages the project's models may do it. The answer is not read."""
+        self.http.post(f"projects/{project_id}/models/{model_id}", on_success=on_done, on_error=on_error,
+                       parse="text")
+
     def project(self, project_id: str, email: str, on_done: Callable[[Project], None],
                 on_error: OnError = None) -> None:
         self.http.get(f"projects/{project_id}", on_error=on_error,

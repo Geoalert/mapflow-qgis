@@ -7,7 +7,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 import json
-from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from qgis.PyQt.QtCore import QObject, QTimer, QUrl
@@ -22,7 +21,7 @@ from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
-from .core.models import (HOME, MODEL_NOT_LINKED, BillingType, CatalogImage, CostDetails, Processing,
+from .core.models import (HOME, BillingType, CatalogImage, CostDetails, Processing,
                           SourceInfo, StorageLimits, UserStatus, is_linked, offered_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
@@ -1467,10 +1466,6 @@ class Controller(QObject):
         descriptions = status.option_descriptions if status else {}
         run.set_options(model, self.draft.options, base, note,
                         (descriptions.get(model.id) or descriptions.get(model.name) or {}) if model else {})
-        # A model of the account the open project doesn't list: offered, with a warning (for now, until Mapflow
-        # links account models to every project)
-        unlinked = bool(model and project and not is_linked(model, project.models))
-        run.set_model_warning(MODEL_NOT_LINKED if unlinked else "")
 
         layers = [(layer.id(), layer.name()) for layer in aoi_tools.polygon_layers()]
         run.set_layers(layers, self.draft.aoi.layer_id if self.draft.aoi else None)
@@ -1788,10 +1783,25 @@ class Controller(QObject):
                 return
         self.starting = True
         self.content.run.set_issues([], busy=True)
+        self._link_model(project)
         self.processings.start(self.draft, credentials)
         if skip_alert:
             # Stored last: a login that could not be read sends nothing, so it must not turn the alert off
             self.settings.setValue(SKIP_TILE_LOGIN_ALERT, True)
+
+    def _link_model(self, project) -> None:
+        """A model the open project doesn't list joins it on Run, as Mapflow Web adds it when it is chosen. Mapflow
+        runs it either way (it finds the model among all of the user's), but linked, the project shows it with its
+        other models next time. Who may not change the project's models is told nothing: the run goes on."""
+        model = self.draft.model
+        if model is None or project is None or is_linked(model, project.models):
+            return
+
+        def linked(_answer) -> None:
+            if not is_linked(model, project.models):
+                project.models.append(model)
+
+        self.api.link_model(project.id, model.id, linked, lambda _error: None)
 
     def _several_credentials(self) -> Tuple[Optional[Dict[int, Tuple[str, str]]], bool]:
         """The logins of the tile layers of a model with several sources, {source index: (login, password)}, and

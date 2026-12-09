@@ -198,9 +198,6 @@ class RunPage(QWidget):
         self.model_card.add(self.model_name)
         self.model_note = label("", "meta", wrap=True)
         self.model_card.add(self.model_note)
-        self.model_warning = Callout("warn", "", self.model_card)
-        self.model_warning.setVisible(False)
-        self.model_card.add(self.model_warning)
         self.options_box = QVBoxLayout()
         self.options_box.setSpacing(10)
         self.model_card.add(self.options_box)
@@ -362,11 +359,6 @@ class RunPage(QWidget):
             self._model_ids.append(model.id)
         self.model_combo.setCurrentIndex(self._model_ids.index(selected) if selected in self._model_ids else 0)
         del blocker
-
-    def set_model_warning(self, text: str) -> None:
-        """A warning under the model that doesn't stop the run (an account model the project doesn't list)."""
-        self.model_warning.set("warn", text)
-        self.model_warning.setVisible(bool(text))
 
     @contextmanager
     def keep_scroll(self):

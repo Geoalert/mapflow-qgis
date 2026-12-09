@@ -346,8 +346,6 @@ def is_linked(model: "Model", project_models: List["Model"]) -> bool:
 # processings that are in no project yet, to be sorted into projects later if the user wants.
 HOME = "Home"
 HOME_DESCRIPTION = "Processings that are in no project"
-# A model of the account that the open project's workflowDefs don't list
-MODEL_NOT_LINKED = "This model is not linked to this project."
 
 
 @dataclass
