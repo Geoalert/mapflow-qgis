@@ -22,7 +22,8 @@ from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
-from .core.models import HOME, BillingType, CatalogImage, Processing, SourceInfo, StorageLimits, UserStatus
+from .core.models import (HOME, MODEL_NOT_LINKED, BillingType, CatalogImage, Processing,
+                          SourceInfo, StorageLimits, UserStatus)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
@@ -1414,6 +1415,10 @@ class Controller(QObject):
         descriptions = status.option_descriptions if status else {}
         run.set_options(model, self.draft.options, base, note,
                         (descriptions.get(model.id) or descriptions.get(model.name) or {}) if model else {})
+        # An account's custom model the open project doesn't list: offered, with a warning (for now, until Mapflow
+        # links account models to every project)
+        unlinked = bool(model and model.is_custom and project and all(m.id != model.id for m in project.models))
+        run.set_model_warning(MODEL_NOT_LINKED if unlinked else "")
 
         layers = [(layer.id(), layer.name()) for layer in aoi_tools.polygon_layers()]
         run.set_layers(layers, self.draft.aoi.layer_id if self.draft.aoi else None)

@@ -3209,6 +3209,11 @@ def check_custom_models(iface, controller, state):
         check(controller.preferred_zoom == 19,
               f"CUSTOM: …at the model's recommended zoom ({controller.preferred_zoom})")
         run = controller.content.run
+        check(wait_until(lambda: run.model_warning.isVisibleTo(run)
+                         and run.model_warning.text.text() == "This model is not linked to this project.", 3)
+              and controller.draft.model.id == "wd-custom-solar",
+              f"CUSTOM: …with a warning that it isn't linked to the project, which doesn't stop the run "
+              f"({run.model_warning.text.text()})")
         items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
         check(run.model_name.text() == "Model: [custom] Solar farms" or "[custom] Solar farms v2" in items
               or controller.draft.model.name == "[custom] Solar farms",
