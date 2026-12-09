@@ -3077,9 +3077,9 @@ def test_cost_details_parse_the_cost_by_source():
 @pytest.mark.parametrize("code,params,text", [
     ("SOURCE_COUNT_MISMATCH", {"expected": "2", "actual": "1"}, "This model needs 2 sources, the request has 1."),
     ("SOURCE_NOT_SUPPORTED", {"index": "1", "sourceType": "myImagery"},
-     "Source 1 (myImagery) is not supported in a processing with several sources."),
+     "Source 2 (myImagery) is not supported in a processing with several sources."),
     ("SOURCES_IDENTICAL", {"indexes": "0,1"},
-     "Sources 0,1 are the same. Choose a different imagery for each source.")])
+     "Sources 1, 2 are the same. Choose a different imagery for each source.")])
 def test_source_errors_have_a_text(code, params, text):
     assert describe(code, params, "server text") == text
     assert describe(code, None, "server text") == "server text"
@@ -3087,4 +3087,4 @@ def test_source_errors_have_a_text(code, params, text):
 
 def test_source_params_conflict_has_a_text():
     text = describe("SOURCE_PARAMS_CONFLICT", {}, "server text")
-    assert text != "server text" and "sourceParams" in text and "sources" in text
+    assert text != "server text" and "`" not in text

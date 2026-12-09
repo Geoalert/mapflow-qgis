@@ -118,7 +118,7 @@ CODES: Dict[str, str] = {
     'ProviderMinAreaError': 'Geometry area is {aoiArea} sq km, which is smaller than the minimum required area for '
                             '{providerName} data provider ({providerMinArea} sq km)',
     'SOURCE_COUNT_MISMATCH': 'This model needs {expected} sources, the request has {actual}.',
-    'SOURCE_PARAMS_CONFLICT': 'The request has both `sourceParams` and `sources`. Send only one.',
+    'SOURCE_PARAMS_CONFLICT': 'The request sets the imagery in two ways at once. Update the plugin or contact support.',
     'SOURCE_NOT_SUPPORTED': 'Source {index} ({sourceType}) is not supported in a processing with several sources.',
     'SOURCES_IDENTICAL': 'Sources {indexes} are the same. Choose a different imagery for each source.',
     'TOO_LARGE_PROCESSING': 'The processing area is too large: {area} sq.m exceeds the {aoiAreaLimit} sq.m limit. '
@@ -135,6 +135,23 @@ BY_MESSAGE: Dict[str, str] = {
 class _Default(dict):
     def __missing__(self, key):
         return "?"
+
+
+def _one_based(params: Dict[str, Any]) -> Dict[str, Any]:
+    def shift(value: Any) -> str:
+        try:
+            return str(int(value) + 1)
+        except (TypeError, ValueError):
+            return str(value)
+
+    result = dict(params)
+    if "index" in result:
+        result["index"] = shift(result["index"])
+    if "indexes" in result:
+        raw = result["indexes"]
+        items = raw if isinstance(raw, (list, tuple)) else str(raw).strip("[] ").split(",")
+        result["indexes"] = ", ".join(shift(item) for item in items if str(item).strip())
+    return result
 
 
 def describe(code: Optional[str], params: Optional[Dict[str, Any]] = None, message: Optional[str] = None) -> str:
@@ -154,6 +171,9 @@ def _describe(code: Optional[str], params: Dict[str, Any], message: Optional[str
                 pass
         return ("The area is too large: {area} km² is over the {aoiAreaLimit} km² limit of your plan. "
                 "Reduce the area of interest.").format_map(_Default(params))
+    if code in ("SOURCE_NOT_SUPPORTED", "SOURCES_IDENTICAL"):
+        # The backend counts sources from 0; the plugin shows them from 1
+        params = _one_based(params)
     if "existing_image_id" in params:
         # The data catalog refuses a file a collection already has; its code varies, its parameters don't
         return f"“{params.get('filename') or 'This image'}” is already in this collection."

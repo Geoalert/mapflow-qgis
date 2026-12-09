@@ -39,7 +39,7 @@ def source_lines(processing: Processing, provider_names: Dict[str, str], mosaic_
     lines = []
     for source in processing.sources:
         what = source_info_text(source.info, provider_names, mosaic_names) or "Imagery not shown"
-        if source.info.kind == "custom" and source.info.zoom:
+        if source.info.zoom and f"z{source.info.zoom}" not in what:
             what += f" z{source.info.zoom}"
         lines.append(f"{source.label or f'Source {source.index + 1}'}: {what}")
     return lines
