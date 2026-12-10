@@ -1425,7 +1425,7 @@ class Controller(QObject):
         when = f"{image.acquired.day} {image.acquired:%b %Y}" if image.acquired else ""
         title = f"{_provider_name(image.provider)} {'mosaic' if image.is_mosaic else 'scene'}"
         return ImageryChoice.from_catalog(image.id, image.provider, image.zoom, f"{title} {when}".strip(),
-                                          image.min_area_km2)
+                                          image.min_area_km2, status=self.session.status)
 
     def _restored_catalog_image(self, source: SourceInfo) -> CatalogImage:
         """The image of a processing, for Run again. A search result of the same image (and zoom) knows more than
