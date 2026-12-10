@@ -281,6 +281,14 @@ class UserStatus:
             return True
         return provider.lower() in {p.lower() for p in self.search_providers}
 
+    def processing_provider(self, provider: str) -> str:
+        """The data provider to order a catalog image from, given its search result's `providerName`. SkyWatch
+        names a result by its satellite (skywatch_spot, …), and its generic `skywatch` provider orders any of
+        them: it stands in when the plan has it and not the satellite's own."""
+        if not self.can_search(provider) and provider.lower().startswith("skywatch_") and self.can_search("skywatch"):
+            return "skywatch"
+        return provider
+
     def min_area_for(self, provider: Optional[str]) -> float:
         return self.min_areas.get((provider or "").lower(), 0.0)
 

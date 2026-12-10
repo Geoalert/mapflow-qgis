@@ -229,6 +229,35 @@ def test_issues_carry_ways_out():
     assert not [i for i in draft.issues(project, big) if i.code == MIN_ORDER]
 
 
+@pytest.mark.parametrize("plan, ordered_from, in_plan", [
+    (["skywatch"], "skywatch", True),
+    (["skywatch_spot"], "skywatch_spot", True),
+    (["skywatch", "skywatch_spot"], "skywatch_spot", True),
+    (["maxar"], "skywatch_spot", False),
+])
+def test_a_skywatch_image_is_ordered_from_a_provider_of_the_plan(plan, ordered_from, in_plan):
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": name} for name in plan]))
+    draft = _draft()
+    draft.imagery = ImageryChoice.from_catalog("img-9", "skywatch_spot", 18, "Skywatch Spot scene", status=status)
+    assert draft.imagery.catalog_provider == ordered_from
+    assert draft.imagery.source_params()["imagerySearch"]["dataProvider"] == ordered_from
+    issues = draft.issues(Project.from_api(PROJECT, "me@example.com"), status)
+    assert (not [i for i in issues if i.field == "account"]) == in_plan
+
+
+def test_the_generic_skywatch_provider_brings_its_name_and_smallest_order():
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": "skywatch", "minAreaSqKm": 25}]))
+    draft = _draft()
+    draft.imagery = ImageryChoice.from_catalog("img-9", "skywatch_pleiades_neo", 18, "Scene", status=status)
+    assert draft.min_order(status) == (25, "Skywatch")
+
+
+def test_only_skywatch_satellites_fall_back_to_the_generic_provider():
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": "skywatch"}]))
+    image = ImageryChoice.from_catalog("img-9", "orbview", 18, "Orbview scene", status=status)
+    assert image.catalog_provider == "orbview"
+
+
 def test_ratings_are_read_from_processings():
     rated = dict(processing_json("p", "OK", 100), rating={"rating": 4, "feedback": "ok"})
     assert Processing.from_api(rated).rating == 4

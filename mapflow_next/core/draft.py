@@ -38,7 +38,7 @@ class ImageryChoice:
     zoom: Optional[int] = None
     mosaic_id: Optional[str] = None             # kind == my_imagery
     image_ids: List[str] = field(default_factory=list)   # my_imagery (optional) or catalog
-    catalog_provider: Optional[str] = None      # kind == catalog: the image's provider name
+    catalog_provider: Optional[str] = None      # kind == catalog: the provider the image is ordered from
     min_area_km2: float = 0.0                   # kind == catalog: the smallest order the image's provider sells
     tile_layer_id: Optional[str] = None         # kind == tile: the QGIS layer…
     tile_name: str = ""                         # …its name
@@ -63,7 +63,10 @@ class ImageryChoice:
 
     @classmethod
     def from_catalog(cls, image_id: str, provider_name: str, zoom: Optional[int], label: str,
-                     min_area_km2: float = 0.0) -> "ImageryChoice":
+                     min_area_km2: float = 0.0, status: Optional[UserStatus] = None) -> "ImageryChoice":
+        """`provider_name` is the search result's; the user's `status` may order the image from another one."""
+        if status is not None:
+            provider_name = status.processing_provider(provider_name)
         return cls("catalog", label, image_ids=[image_id], catalog_provider=provider_name, zoom=zoom,
                    min_area_km2=min_area_km2 or 0.0)
 
