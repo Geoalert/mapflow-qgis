@@ -66,6 +66,16 @@ class CostView:
     balance: str = ""                 # "Balance after run: 1,194 credits"
     show_top_up: bool = False
     pending: bool = False
+    by_source: List[str] = field(default_factory=list)     # several sources: "before: 70 credits", …, "Processing: …"
+
+
+@dataclass
+class SourceGroupView:
+    """One source of a model with several sources: its title, rows, chosen row and error text."""
+    title: str
+    rows: List[ImageryRow]
+    selected: Optional[str] = None
+    error: str = ""
 
 
 class RunPage(QWidget):
@@ -79,6 +89,8 @@ class RunPage(QWidget):
     areaAction = pyqtSignal(str)               # draw | selected | extent | file
     imageryChosen = pyqtSignal(str)            # row key
     zoomChosen = pyqtSignal(str, int)          # row key, zoom
+    sourceChosen = pyqtSignal(int, str)        # source index, row key (a model with several sources)
+    sourceZoomChosen = pyqtSignal(int, str, int)    # source index, row key, zoom
     mosaicPickRequested = pyqtSignal()
     catalogRemoved = pyqtSignal()
     previewRequested = pyqtSignal()
@@ -117,6 +129,10 @@ class RunPage(QWidget):
         self._open_groups: set = set()      # groups the user opened
         self._shut_groups: set = set()      # groups the user closed though the chosen row is in them
         self._rows_key = None
+        self._source_groups: dict = {}      # {(source index, group name): (heading, [(row, chosen)])}
+        self.source_group_titles: List[QLabel] = []
+        self.source_group_rows: List[List[OptionRow]] = []
+        self._groups_key = None
         self._switches: Dict[str, Toggle] = {}
         self._options_key = None
 
@@ -182,9 +198,6 @@ class RunPage(QWidget):
         self.model_card.add(self.model_name)
         self.model_note = label("", "meta", wrap=True)
         self.model_card.add(self.model_note)
-        self.model_warning = Callout("warn", "", self.model_card)
-        self.model_warning.setVisible(False)
-        self.model_card.add(self.model_warning)
         self.options_box = QVBoxLayout()
         self.options_box.setSpacing(10)
         self.model_card.add(self.options_box)
@@ -256,6 +269,9 @@ class RunPage(QWidget):
         self.rows_box = QVBoxLayout()
         self.rows_box.setSpacing(6)
         self.imagery_card.add(self.rows_box)
+        self.groups_box = QVBoxLayout()         # a model with several sources: one section per source
+        self.groups_box.setSpacing(6)
+        self.imagery_card.add(self.groups_box)
         self.imagery_error = label("", "error", wrap=True)
         self.imagery_error.setVisible(False)
         self.imagery_card.add(self.imagery_error)
@@ -263,6 +279,7 @@ class RunPage(QWidget):
         find.setIcon(icons.icon("search", tokens()["link"], 14))
         find.clicked.connect(self.searchImageryRequested.emit)
         self.imagery_card.add(find)
+        self.find_link = find
         return self.imagery_card
 
     def _build_cost_bar(self) -> QWidget:
@@ -281,6 +298,9 @@ class RunPage(QWidget):
         layout.addLayout(top)
         self.cost_formula = label("", "meta", wrap=True)
         layout.addWidget(self.cost_formula)
+        self.cost_sources = label("", "meta", wrap=True)      # several sources: the cost of each
+        self.cost_sources.setVisible(False)
+        layout.addWidget(self.cost_sources)
         self.run_button = button("Run processing", "primary", "play", size="lg")
         self.run_button.clicked.connect(self.runRequested.emit)
         layout.addWidget(self.run_button)
@@ -339,11 +359,6 @@ class RunPage(QWidget):
             self._model_ids.append(model.id)
         self.model_combo.setCurrentIndex(self._model_ids.index(selected) if selected in self._model_ids else 0)
         del blocker
-
-    def set_model_warning(self, text: str) -> None:
-        """A warning under the model that doesn't stop the run (an account model the project doesn't list)."""
-        self.model_warning.set("warn", text)
-        self.model_warning.setVisible(bool(text))
 
     @contextmanager
     def keep_scroll(self):
@@ -442,14 +457,61 @@ class RunPage(QWidget):
         self.imagery_hint.setVisible(bool(hint))
         self.imagery_error.setText(error)
         self.imagery_error.setVisible(bool(error))
+        if self._groups_key is not None:        # back from a model with several sources
+            clear_layout(self.groups_box)
+            self._groups_key = None
+            self._source_groups = {}
+            self.source_group_titles, self.source_group_rows = [], []
+            self._rows_key = None
+        self.find_link.setVisible(True)
         key = (tuple(astuple(r) for r in rows), selected)
         if key == self._rows_key:
             return                      # nothing changed: keep the widgets (and the focus) as they are
         self._rows_key = key
         clear_layout(self.rows_box)
-        self._rows = []
-        self.group_labels = []
-        self._groups = {}
+        self._rows, self.group_labels, self._groups = self._fill_rows(
+            self.rows_box, rows, selected, self.imageryChosen.emit, self.zoomChosen.emit,
+            lambda name: name, {})
+
+    def set_source_groups(self, groups: List[SourceGroupView], hint: str = "") -> None:
+        """A model with several sources: one section per source in index order (title, rows, error)."""
+        self.imagery_hint.setText(hint)
+        self.imagery_hint.setVisible(bool(hint))
+        self.imagery_error.setVisible(False)
+        self.find_link.setVisible(False)
+        if self._rows_key is not None or self._rows:
+            clear_layout(self.rows_box)
+            self._rows, self.group_labels, self._groups, self._rows_key = [], [], {}, None
+        key = tuple((g.title, tuple(astuple(r) for r in g.rows), g.selected, g.error) for g in groups)
+        if key == self._groups_key:
+            return                      # nothing changed: keep the widgets (and the focus) as they are
+        self._groups_key = key
+        clear_layout(self.groups_box)
+        self._source_groups = {}
+        self.source_group_titles, self.source_group_rows = [], []
+        for index, group in enumerate(groups):
+            title = label(group.title, "title")
+            self.source_group_titles.append(title)
+            self.groups_box.addWidget(title)
+            box = QVBoxLayout()
+            box.setSpacing(6)
+            self.groups_box.addLayout(box)
+            found, _, _ = self._fill_rows(
+                box, group.rows, group.selected,
+                lambda row_key, i=index: self.sourceChosen.emit(i, row_key),
+                lambda row_key, zoom, i=index: self.sourceZoomChosen.emit(i, row_key, zoom),
+                lambda name, i=index: (i, name), self._source_groups)
+            self.source_group_rows.append(found)
+            if group.error:
+                self.groups_box.addWidget(label(group.error, "error", wrap=True))
+
+    def _fill_rows(self, box, rows: List[ImageryRow], selected: Optional[str], emit_key, emit_zoom, fold_key,
+                   groups: dict):
+        """Put the rows into `box`. `emit_key(key)` and `emit_zoom(key, zoom)` say what a click does; `fold_key(name)`
+        is the key of a group in the fold state; `groups` receives {group name: (heading, [(row, chosen)])}.
+        Returns (the rows, the group headings, `groups`)."""
+        found: List[OptionRow] = []
+        labels: List[QPushButton] = []
         mosaic_row = basemap_row = None
         group = ""
         for spec in rows:
@@ -459,10 +521,10 @@ class RunPage(QWidget):
                     count = sum(1 for r in rows if r.group == group)
                     heading = button(f"{group} ({count})", "link", size="sm")
                     heading.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-                    heading.clicked.connect(guarded(lambda *_, name=group: self._toggle_group(name)))
-                    self.group_labels.append(heading)
-                    self._groups[group] = (heading, [])
-                    self.rows_box.addWidget(heading)
+                    heading.clicked.connect(guarded(lambda *_, name=group: self._toggle_group(fold_key(name), groups)))
+                    labels.append(heading)
+                    groups[fold_key(group)] = (heading, [])
+                    box.addWidget(heading)
             inline_price = spec.key == "mosaic"
             row = OptionRow(spec.title, spec.meta, title_detail=spec.price if inline_price else "")
             chosen = spec.key == selected
@@ -472,14 +534,14 @@ class RunPage(QWidget):
                 row.setEnabled(False)
                 row.setToolTip(spec.meta)
                 row.setCursor(Qt.CursorShape.ArrowCursor)
-                self.rows_box.addWidget(row)
-                self._rows.append(row)
+                box.addWidget(row)
+                found.append(row)
                 if spec.group:
-                    self._groups[spec.group][1].append((row, chosen))
+                    groups[fold_key(spec.group)][1].append((row, chosen))
                 continue
             if spec.note:
                 row.add_note(spec.note)
-            row.clicked.connect(guarded(lambda *_, key=spec.key: self.imageryChosen.emit(key)))
+            row.clicked.connect(guarded(lambda *_, key=spec.key: emit_key(key)))
             if spec.recommended:
                 row.right.addWidget(Pill("Recommended", "ok"))
             controls = QHBoxLayout()
@@ -496,7 +558,7 @@ class RunPage(QWidget):
                 zoom.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 zoom.setMinimumContentsLength(3)       # "z19"
                 zoom.activated.connect(
-                    guarded(lambda i, key=spec.key, combo=zoom: self.zoomChosen.emit(key, combo.itemData(i))))
+                    guarded(lambda i, key=spec.key, combo=zoom: emit_zoom(key, combo.itemData(i))))
                 controls.addWidget(zoom)
             if spec.pick:
                 pick = button(spec.pick, "outline", size="sm")
@@ -527,10 +589,10 @@ class RunPage(QWidget):
                 row.right.addLayout(column)
             elif controls.count():
                 row.right.addLayout(controls)
-            self.rows_box.addWidget(row)
-            self._rows.append(row)
+            box.addWidget(row)
+            found.append(row)
             if spec.group:
-                self._groups[spec.group][1].append((row, chosen))
+                groups[fold_key(spec.group)][1].append((row, chosen))
             if inline_price:
                 mosaic_row = row
             elif spec.zooms and basemap_row is None:
@@ -539,31 +601,33 @@ class RunPage(QWidget):
         if mosaic_row is not None and basemap_row is not None:
             basemap_row.ensurePolished()
             mosaic_row.setMinimumHeight(basemap_row.minimumSizeHint().height())
-        for name in self._groups:
-            self._show_group(name)
+        for key in groups:
+            self._show_group(key, groups)
+        return found, labels, groups
 
-    def group_open(self, name: str) -> bool:
+    def group_open(self, name, groups: Optional[dict] = None) -> bool:
         """A group of rows (the QGIS tile layers, which can be many) is folded under its heading until the user
         opens it, or until one of its rows is the chosen source."""
         if name in self._open_groups:
             return True
-        holds_choice = any(chosen for _, chosen in self._groups.get(name, (None, []))[1])
+        members = (self._groups if groups is None else groups).get(name, (None, []))[1]
+        holds_choice = any(chosen for _, chosen in members)
         return holds_choice and name not in self._shut_groups
 
-    def _toggle_group(self, name: str) -> None:
-        if self.group_open(name):
+    def _toggle_group(self, name, groups: Optional[dict] = None) -> None:
+        if self.group_open(name, groups):
             self._open_groups.discard(name)
             self._shut_groups.add(name)
         else:
             self._open_groups.add(name)
             self._shut_groups.discard(name)
         with self.keep_scroll():
-            self._show_group(name)
+            self._show_group(name, groups)
 
-    def _show_group(self, name: str) -> None:
+    def _show_group(self, name, groups: Optional[dict] = None) -> None:
         """Folded, a group shows only its chosen row, so the step's choice is never hidden."""
-        heading, members = self._groups[name]
-        opened = self.group_open(name)
+        heading, members = (self._groups if groups is None else groups)[name]
+        opened = self.group_open(name, groups)
         heading.setIcon(icons.icon("chevron-down" if opened else "chevron-right", tokens()["link"], 14))
         heading.setToolTip("Hide these layers" if opened else "Show these layers")
         for row, chosen in members:
@@ -591,6 +655,8 @@ class RunPage(QWidget):
         self.cost_value.setText(view.value)
         self.cost_formula.setText(view.formula)
         self.cost_formula.setVisible(bool(view.formula))
+        self.cost_sources.setText("\n".join(view.by_source))
+        self.cost_sources.setVisible(bool(view.by_source))
         self.balance.setText(view.balance)
         self.top_up.setVisible(view.show_top_up)
 

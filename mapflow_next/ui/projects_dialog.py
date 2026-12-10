@@ -1,6 +1,7 @@
 """Projects: a window to find, pin and switch projects, with what's in each one and who it's shared with."""
 from __future__ import annotations
 
+import sys
 from typing import Dict, List, Optional
 
 from qgis.PyQt.QtCore import QSize, Qt, QTimer, pyqtSignal
@@ -166,6 +167,10 @@ class ProjectsDialog(QDialog):
         self.links = links
         self.setObjectName("mfRoot")
         self.setWindowTitle("Mapflow projects")
+        if sys.platform == "darwin":
+            # macOS keeps a non-modal dialog at the level of the QGIS window, and this one went behind it as soon as
+            # it opened. A tool window floats above the QGIS window (and hides while QGIS is in the background).
+            self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setStyleSheet(stylesheet())
         self.resize(900, 640)
         self.current_id: Optional[str] = None

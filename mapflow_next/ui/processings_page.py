@@ -13,7 +13,7 @@ from .. import config
 from ..core import formatting
 from ..core.failures import empty_list_text
 from ..core.messages import describe
-from ..core.models import PlannedProcessing, Processing, Status
+from ..core.models import PlannedProcessing, Processing, SourceInfo, Status
 from ..core.sorting import DEFAULT_SORT, PROCESSING_SORTS
 from . import icons
 from .start_page import model_icon, status_pill, status_tip
@@ -26,7 +26,26 @@ FILTERS = (("all", "All"), ("running", "Running"), ("done", "Done"), ("attention
 
 
 def source_text(processing: Processing, provider_names: Dict[str, str], mosaic_names: Dict[str, str]) -> str:
-    source = processing.source
+    """The imagery of a card's meta line: the one source, or "N sources"."""
+    if processing.is_multi_source:
+        return f"{len(processing.sources)} sources"
+    return source_info_text(processing.source, provider_names, mosaic_names)
+
+
+def source_lines(processing: Processing, provider_names: Dict[str, str], mosaic_names: Dict[str, str]) -> List[str]:
+    """One line per source of a processing with several: its label and its imagery."""
+    if not processing.is_multi_source:
+        return []
+    lines = []
+    for source in processing.sources:
+        what = source_info_text(source.info, provider_names, mosaic_names) or "Imagery not shown"
+        if source.info.zoom and f"z{source.info.zoom}" not in what:
+            what += f" z{source.info.zoom}"
+        lines.append(f"{source.title}: {what}")
+    return lines
+
+
+def source_info_text(source: SourceInfo, provider_names: Dict[str, str], mosaic_names: Dict[str, str]) -> str:
     if source.kind == "provider":
         name = provider_names.get(source.provider, source.provider or "Basemap")
         return f"{name} z{source.zoom}" if source.zoom else name
@@ -44,7 +63,7 @@ class ProcessingCard(Card):
     clicked = pyqtSignal(str)
 
     def __init__(self, processing: Processing, source: str, in_map: bool, busy: bool, expanded: bool,
-                 page: "ProcessingsPage"):
+                 page: "ProcessingsPage", source_lines: Optional[List[str]] = None):
         super().__init__(margins=(14, 12, 14, 12), spacing=8)
         self.processing = processing
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -76,6 +95,9 @@ class ProcessingCard(Card):
         meta_label = label(" · ".join(m for m in meta if m), "meta", wrap=True)
         meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.add(meta_label)
+        if expanded and source_lines:
+            for line in source_lines:
+                self.add(ElidedLabel(line, "meta"))
 
         if processing.status is Status.failed and processing.messages:
             errors = "\n".join(describe(m.code, m.params, m.text) for m in processing.messages[:2])
@@ -429,7 +451,8 @@ class ProcessingsPage(QWidget):
         for processing in ([extra] if extra else []) + visible:
             card = ProcessingCard(processing, source_text(processing, self.provider_names, self.mosaic_names),
                                   processing.id in self.in_map, processing.id in self.busy,
-                                  processing.id == self.expanded, self)
+                                  processing.id == self.expanded, self,
+                                  source_lines(processing, self.provider_names, self.mosaic_names))
             card.clicked.connect(self._toggle)
             self.list.addWidget(card)
         partial = len(self.items) < self.total

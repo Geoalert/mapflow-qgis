@@ -1,3 +1,9 @@
+## 4.1.0
+    - Change detection: the run form titles its images Before and After and says that Before is the earlier one; the gallery card of a model with several images has a "2 images" chip
+    - A model the open project doesn't list is added to the project when you run it, as in Mapflow Web; the "not linked to this project" warning is gone
+    - Processing form: choose one imagery source for each source of a multi-source model
+    - Multi-source processings: the plugin reads the sources of a model and of a processing, sends one imagery per source, shows every source in the processing card and adds the raster layer of each source to the map
+
 ## 4.0.0
     - A new plugin, Mapflow Next, replaces the 3.x code base in this repository. It is built around one flow: model, area, imagery, processing, results
     - Runs in QGIS 3.28 and later and in QGIS 4 (Qt 6)
@@ -12,7 +18,7 @@
     - The scenario gallery's Custom models section shows the custom models connected to your account, ready to run
     - Storage on My imagery opens My data in Mapflow Web; Plugin guide opens the Mapflow Next guide
     - Zoom z17–z21 with the scenario's recommended zoom; pick one image from a My imagery collection, whose extent becomes the area
-    - Sign in with Mapflow in the browser and stay signed in across restarts; an API token as a fallback; both kept in the QGIS authentication database
+    - Sign in with Mapflow in the browser and stay signed in across restarts; an API token as a fallback; no QGIS master password or keychain prompt
     - Live cost estimate before every run; results load as styled GeoPackage layers or vector tiles
     - My imagery window: upload several GeoTIFFs at once from files or layers, or drag them in; create a collection, rename a collection (name and tags), download an original image, delete a collection or an image; collections are listed 50 at a time and searched on the server, by their name or by an image's file name
     - Run again on an image from the imagery search shows that image in the run form

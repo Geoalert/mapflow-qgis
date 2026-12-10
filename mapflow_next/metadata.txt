@@ -42,5 +42,5 @@ changelog=
     - Zoom z17–z21 with the scenario's recommended zoom; pick one image from a My imagery collection
     - Scenario gallery with 16 ready-made setups built on Mapflow models
     - Sign in with Mapflow in the browser, which then goes on to Mapflow Web; you stay signed in across restarts
-    - API token as a fallback; both kept in the QGIS authentication database
+    - API token as a fallback; no QGIS master password or keychain prompt
     - Live cost estimate before every run; results load as styled GeoPackage layers

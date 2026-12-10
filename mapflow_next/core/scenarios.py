@@ -42,6 +42,7 @@ class Scenario:
     custom: bool = False                # a model Mapflow trains on request: the card asks for access
     apply: Dict = field(default_factory=dict)
     account: bool = False               # one of the account's own models (a custom model in /user/status)
+    images: str = ""                    # "2 images" when the model needs several images (its card's meta line)
 
     @classmethod
     def from_json(cls, data: dict) -> "Scenario":
@@ -114,17 +115,23 @@ def account_scenario(model: Model) -> Scenario:
     title = model_title(model)
     zoom = model.recommended_zoom
     price = f"{model.base_price:g} cr/km²" if model.base_price else ""
+    best = f"Imagery at zoom {zoom}." if zoom else "The imagery the model was trained on."
+    if model.source_count > 1:
+        # The card says it before the run form does: the model compares images, one per source
+        best = f"{model.sources_summary()}, of the same area. {best}"
     return Scenario(
         id=f"{ACCOUNT_PREFIX}{model.id}", title=title, categories=[CUSTOM_CATEGORY], model_label=title,
         short=model.description or "A model made for your account.", long=model.description or
         "A model made for your account and connected to it in Mapflow.",
         output="The layers of this model, styled in the Mapflow group.",
-        best=f"Imagery at zoom {zoom}." if zoom else "The imagery the model was trained on.",
+        best=best,
         price_short=f"{price} + imagery" if price else "Price in the run form",
         best_short=f"zoom {zoom}" if zoom else "",
         cost_main=f"{model.base_price:g} credits per km² + imagery" if model.base_price else "Shown in the run form",
         cost_note="The run form shows the exact cost of your area before you start.",
-        icon="layers", apply={"model_id": model.id, **({"zoom": zoom} if zoom else {})}, account=True)
+        icon="layers", apply={"model_id": model.id, **({"zoom": zoom} if zoom else {})}, account=True,
+        # The card's meta line is short: "2 images" there, the labels in the detail ("Works best with")
+        images=f"{model.source_count} images" if model.source_count > 1 else "")
 
 
 class Catalogue:
@@ -139,8 +146,8 @@ class Catalogue:
         given). The cards of models no longer connected go. True when the cards changed."""
         fresh = [account_scenario(m) for m in models if m.id]
         held = [s for s in self.scenarios if s.account]
-        if [(s.id, s.title, s.short, s.price_short, s.best_short) for s in held] == \
-                [(s.id, s.title, s.short, s.price_short, s.best_short) for s in fresh]:
+        if [(s.id, s.title, s.short, s.price_short, s.best_short, s.images) for s in held] == \
+                [(s.id, s.title, s.short, s.price_short, s.best_short, s.images) for s in fresh]:
             return False
         self.scenarios = [s for s in self.scenarios if not s.account] + fresh     # after Mapflow's in "All"
         self._by_id = {s.id: s for s in self.scenarios}

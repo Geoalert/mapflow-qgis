@@ -24,6 +24,16 @@ FOREST = {"id": "wd-forest", "name": "🌲 Forest and trees", "description": "",
 ROADS = {"id": "wd-roads", "name": "🚗 Roads", "pricePerSqKm": 5, "blocks": []}
 MULTI = {"id": "wd-multi", "name": "[multi] Buildings + Roads + Forest", "pricePerSqKm": 23,
          "blocks": [block("all", "All", 0, False)]}
+# Models with several imagery sources (docs/multi-source-processing.md § 1): `sources` lists index and label
+TWO_SOURCES = {"id": "wd-change", "name": "🔀 Change detection", "pricePerSqKm": 30,
+               "blocks": [block("change", "Change", 0, False)],
+               "sources": [{"index": 0, "label": "before"}, {"index": 1, "label": "after"}]}
+TWO_SOURCES_NO_LABELS = {"id": "wd-pair", "name": "Pair", "pricePerSqKm": 20,
+                         "blocks": [block("pair", "Pair", 0, False)],
+                         "sources": [{"index": 0, "label": None}, {"index": 1, "label": None}]}
+THREE_SOURCES = {"id": "wd-triple", "name": "Triple", "pricePerSqKm": 40,
+                 "blocks": [block("triple", "Triple", 0, False)],
+                 "sources": [{"index": 0, "label": None}, {"index": 1, "label": "middle"}, {"index": 2, "label": None}]}
 OPEN_DATA = {"id": "wd-open", "name": "Download Open Data", "pricePerSqKm": 1,
              "blocks": [block("osm", "OSM", 0, False)]}
 

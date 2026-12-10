@@ -26,8 +26,8 @@ from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QAction, QSlider, QToolBar, QToolButton  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QPalette  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget  # noqa: E402
-from qgis.core import (Qgis, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsRectangle, QgsSettings,  # noqa: E402
-                       QgsVectorLayer, QgsVectorTileLayer)
+from qgis.core import (Qgis, QgsApplication, QgsFeature, QgsGeometry, QgsPointXY, QgsProject,  # noqa: E402
+                       QgsRectangle, QgsSettings, QgsVectorLayer, QgsVectorTileLayer)
 
 from . import fixtures, mock_server  # noqa: E402
 from mapflow_next import config  # noqa: E402
@@ -229,7 +229,7 @@ def check_credentials_origin(iface, plugin, state, api_url):
         check("ok" in got and header(state.requests, "/user/status").startswith(expect_prefix),
               f"{label}: a redirect to a path of the API origin keeps the credentials ({got.get('error')})")
 
-    saved = (http.bearer, http.auth_config_id)
+    saved = (http.bearer, http.basic_token)
     try:
         run("API token", "Basic")
         token = "access-origin-check"
@@ -267,7 +267,7 @@ def check_credentials_origin(iface, plugin, state, api_url):
               and len(other.requests) == before_other,
               f"a redirect of a POST is an error and nothing is sent to the target ({[e.kind for e in errors]})")
     finally:
-        http.bearer, http.auth_config_id = saved
+        http.bearer, http.basic_token = saved
         http.unauthorized.disconnect(on_unauthorized)
         other_server.shutdown()
     check(not unauthorized, "no request of these checks ended the sign-in")
@@ -1299,7 +1299,7 @@ def check_forced_upgrade(iface, plugin, state, browser):
         check("5.0.0" in text and "4.0.0" in text and "Upgrade" in text, f"…its text names both versions ({text})")
         check(api_requests(mark) == [("GET", "/version")], f"no other request is sent ({api_requests(mark)})")
         check(not any(timers()), f"…and no poll or renewal timer runs ({timers()})")
-        check(session.settings.value("auth_method") == "token" and session.settings.value("auth_config_id"),
+        check(session.settings.value("auth_method") == "token" and auth.load_token(session.config),
               "the blocked sign-in is remembered for the next start")
         check(not told and len(iface.bar.ledger.unexpected()) == ledger_mark,
               f"nothing is reported as an error ({told})")
@@ -3209,15 +3209,43 @@ def check_custom_models(iface, controller, state):
         check(controller.preferred_zoom == 19,
               f"CUSTOM: …at the model's recommended zoom ({controller.preferred_zoom})")
         run = controller.content.run
-        check(wait_until(lambda: run.model_warning.isVisibleTo(run)
-                         and run.model_warning.text.text() == "This model is not linked to this project.", 3)
-              and controller.draft.model.id == "wd-custom-solar",
-              f"CUSTOM: …with a warning that it isn't linked to the project, which doesn't stop the run "
-              f"({run.model_warning.text.text()})")
+        check(not hasattr(run, "model_warning") and controller.draft.model.id == "wd-custom-solar",
+              "CUSTOM: …with no warning that the project doesn't list it: Mapflow runs it all the same")
+        # On Run such a model joins the open project, as Mapflow Web's "Add to project and use" does
+        project = session.project
+        known = list(project.models)
+        try:
+            controller._link_model(project)
+            check(wait_until(lambda: (project.id, "wd-custom-solar") in state.links
+                             and any(m.id == "wd-custom-solar" for m in project.models), 3),
+                  f"CUSTOM: Run links the model to the project ({state.links})")
+            asked = len(state.links)
+            controller._link_model(project)
+            check(len(state.links) == asked, "CUSTOM: …once: a linked model is not linked again")
+            # Who may not change the project's models: nothing is said, and the project is not changed
+            state.link_refusal = "You cannot manage the models of this project"
+            controller.draft.model = next(m for m in controller._models(project) if m.id == "wd-lab-pools")
+            controller._link_model(project)
+            check(wait_until(lambda: any(r[1].endswith("/models/wd-lab-pools") for r in state.requests), 3)
+                  and not any(m.id == "wd-lab-pools" for m in project.models),
+                  "CUSTOM: a refused link changes nothing and stops nothing")
+        finally:
+            state.link_refusal = None
+            project.models[:] = known
+            controller.draft.model = next(m for m in controller._models(project) if m.id == "wd-custom-solar")
         items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
         check(run.model_name.text() == "Model: [custom] Solar farms" or "[custom] Solar farms v2" in items
               or controller.draft.model.name == "[custom] Solar farms",
               f"CUSTOM: the run form holds the model ({run.model_name.text()}, {items})")
+        # A Lab model the project doesn't list is in the run form too (as in Mapflow Web)
+        controller.content.open_run()
+        ids = [run._model_ids[i] for i in range(run.model_combo.count())]
+        check("wd-lab-pools" in ids, f"CUSTOM: the run form lists a Lab model of the status ({ids})")
+        run.model_combo.setCurrentIndex(ids.index("wd-lab-pools"))
+        run.model_combo.activated.emit(ids.index("wd-lab-pools"))
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools",
+                         3),
+              "CUSTOM: …a click on it sets the model")
         state.status = None
         refresh()
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),
@@ -6434,9 +6462,12 @@ def main():
     bearer = [r[3].get("Authorization") for r in state.requests if r[1] == "/projects/default"][-1]
     check(bearer == "Bearer access-1", "API requests carry the access token")
     check(browse(back)[0] == 0, "the listener closes once the sign-in is done")
-    check(auth.load_refresh_token(session.config) == "refresh-1" and not settings.value("mapflow_next/refresh_token")
+    check(auth.load_refresh_token(session.config) == "refresh-1"
+          and settings.value(f"mapflow_next/{session.config.refresh_token_key}") == "refresh-1"
           and settings.value("mapflow_next/auth_method") == "browser",
-          "the sign-in is kept encrypted in the QGIS auth database, not in settings")
+          "the sign-in is kept in the plugin settings")
+    check(not QgsApplication.authManager().existsAuthSetting(f"mapflow_next/{session.config.env}/refresh_token"),
+          "…not in the QGIS authentication database, so QGIS never asks for its master password")
     check(session._refresh_timer.isActive() and session._refresh_timer.interval() == 240_000,
           "the access token is renewed a minute before it expires")
     session.refresh_sign_in()
@@ -6547,10 +6578,14 @@ def main():
     check(wait_until(lambda: session.state == "signed_in" and session.status is not None
                      and session.project is not None and len(session.projects) >= 2), "signs in with the API token")
     check(session.email == "me@example.com", "knows who is signed in")
-    check(session.settings.value("auth_config_id"), "keeps only an auth config id in settings")
-    check(not settings.value("mapflow_next/token"), "never stores the token in settings")
+    check(auth.load_token(session.config) == auth.normalize_token(mock_server.TOKEN),
+          "keeps the API token in the plugin settings")
+    saved_configs = QgsApplication.authManager().availableAuthMethodConfigs().values()
+    check(not session.settings.value("auth_config_id")
+          and not any(c.name().startswith("mapflow_next_token") for c in saved_configs),
+          "…not in the QGIS authentication database, so QGIS never asks for its master password")
     auth_header = [r[3].get("Authorization") for r in state.requests if r[1] == "/projects/default"][-1]
-    check(auth_header and auth_header.startswith("Basic "), "token goes through the QGIS auth database as Basic")
+    check(auth_header and auth_header.startswith("Basic "), "the token goes to the API as Basic")
     check(wait_until(lambda: len(processings.items) == 2), "lists the project's processings")
     check(content.credits.text() == "1,240", "header shows the credit balance")
     shot(content, "02-start", QSize(400, 880))
@@ -8216,6 +8251,132 @@ def main():
           and _merge([one], [one, two, three], complete=False) == [one, two, three],
           "a refresh drops processings deleted elsewhere, down to the last one; a full page keeps the older ones")
 
+    # ---------- several sources: one imagery group for each source of the model ----------
+    from mapflow_next.core.models import Model as WorkflowModel
+    saved_models = list(session.project.models)
+    saved_draft = (controller.draft.model, controller.draft.imagery, set(controller.draft.options),
+                   list(controller.draft.extra_imagery))
+    session.project.models = saved_models + [WorkflowModel.from_api(fixtures.blankly_described(m)) for m in (
+        fixtures.TWO_SOURCES, fixtures.TWO_SOURCES_NO_LABELS, fixtures.THREE_SOURCES)]
+    content.open_run()
+    run = content.run
+
+    def group_titles():
+        return [t.text() for t in run.source_group_titles]
+
+    def group_row(index, title):
+        return next((r for r in run.source_group_rows[index] if r.title.text() == title), None)
+
+    def click_row(index, title):
+        """A real click on the row of a group: row.clicked → run page signal → controller slot."""
+        row = group_row(index, title)
+        check(row is not None, f"SEVERAL SOURCES: group {index} has the row {title!r}")
+        QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+
+    def pick_zoom(index, title, zoom):
+        """The user picks a zoom in the row's combo box (the `activated` signal the page listens to)."""
+        combo = group_row(index, title).findChild(QComboBox)
+        position = combo.findData(zoom)
+        combo.setCurrentIndex(position)
+        combo.activated.emit(position)
+
+    def fresh_groups(model_id):
+        controller.on_model(model_id)
+        controller.draft.imagery, controller.draft.extra_imagery = None, []
+        controller.refresh_run()
+
+    check(controller.draft.aoi is not None, "SEVERAL SOURCES: the form has an area")
+    fresh_groups("wd-change")
+    check(group_titles() == ["Before", "After"] and len(run.source_group_rows) == 2,
+          f"SEVERAL SOURCES: a model with 2 sources shows 2 groups titled with the labels ({group_titles()})")
+    check(run.imagery_hint.isVisibleTo(run) and run.imagery_hint.text().startswith("Before is the earlier image"),
+          f"…and says Before is the earlier image, After the later one ({run.imagery_hint.text()})")
+    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0,
+          "…the 1-source rows and the search link are not shown")
+    mine = [group_row(i, "My imagery") for i in range(2)]
+    check(all(r is not None and not r.isEnabled() and r.meta.text() == controller_module.SEVERAL_SOURCES_HINT
+              for r in mine), "…My imagery is disabled in each group, with the hint")
+    check(all(group_row(i, "Mapbox Satellite") is not None and group_row(i, "Mapbox Satellite").isEnabled()
+              for i in range(2)), "…each group lists the data providers")
+    check(not run.run_button.isEnabled(), "…Run is off while no source is chosen")
+    QTest.mouseClick(mine[0], Qt.MouseButton.LeftButton)        # a disabled row does nothing
+    controller.on_source_imagery(1, "catalog")                   # and the controller refuses it too
+    check(controller.draft.imagery is None and controller.draft.extra_imagery == [],
+          "…My imagery and the catalog image can't be chosen in a group")
+    click_row(0, "Mapbox Satellite")
+    pick_zoom(0, "Mapbox Satellite", 17)
+    check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
+          and any("Choose imagery for After." in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off while one group is empty, and that group says so")
+    click_row(1, "Mapbox Satellite")
+    pick_zoom(1, "Mapbox Satellite", 17)
+    check(not run.run_button.isEnabled() and any("same imagery" in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off when both groups have the same provider and zoom")
+    check(sum(1 for w in run.findChildren(QLabel) if "same imagery" in w.text()) == 1,
+          "…the duplicate error shows once, under the later group")
+    pick_zoom(1, "Mapbox Satellite", 18)
+    check(controller.draft.source(0).zoom == 17 and controller.draft.source(1).zoom == 18,
+          "…each group keeps its own zoom")
+    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
+          "…the cost answer comes from cost/details/v2")
+    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
+          and controller.server_cost == controller.cost_details.total == 70
+          and "70" in run.cost_value.text()
+          and run.cost_sources.text().splitlines() == ["Before: 10 credits", "After: 30 credits",
+                                                       "Processing: 30 credits"],
+          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
+          f"{run.cost_sources.text()!r})")
+    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
+
+    # a QGIS tile layer in the second group
+    layer = QgsRasterLayer("type=xyz&url=https://tiles.example.org/a/%7Bz%7D/%7Bx%7D/%7By%7D.png&zmax=19&zmin=0",
+                           "Group tiles", "wms")
+    QgsProject.instance().addMapLayer(layer)
+    controller.refresh_run()
+    check(group_row(1, "Group tiles") is not None and group_row(0, "Group tiles") is not None,
+          "…QGIS tile layers are listed in each group")
+    click_row(1, "Group tiles")
+    check(controller.draft.source(1).kind == "tile" and controller.draft.source(0).kind == "provider"
+          and run.group_open((1, controller_module.TILE_GROUP), run._source_groups)
+          and not run.group_open((0, controller_module.TILE_GROUP), run._source_groups),
+          "…a tile layer is chosen for source 1 only, and only its group's heading is open")
+    click_row(1, "Mapbox Satellite")
+
+    # the request
+    starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
+    check(run.run_button.isEnabled(), "SEVERAL SOURCES: the Run button is on before the click")
+    run.run_button.click()
+    check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
+          "SEVERAL SOURCES: a click on Run starts the processing")
+    body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
+    check(body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
+                                         {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]},
+          f"…the body has params.sources in the order of the groups, and no sourceParams ({body['params']})")
+    wait_until(lambda: not controller.starting, 5)
+    content.open_run()
+
+    # titles when a label is null, and a model of 3 sources
+    fresh_groups("wd-pair")
+    check(group_titles() == ["Image 1", "Image 2"] and "Before is" not in run.imagery_hint.text(),
+          f"SEVERAL SOURCES: null labels give {group_titles()}, without the Before/After hint")
+    fresh_groups("wd-triple")
+    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
+          f"…a model of 3 sources shows 3 groups ({group_titles()})")
+
+    # back to one source: the form is the 1-source form again
+    controller.on_model("wd-buildings")
+    controller.on_imagery("provider:mapbox")
+    check(group_titles() == [] and not run.groups_box.count() and not run.find_link.isHidden()
+          and controller.draft.extra_imagery == [] and "mosaic" in [r.key for r in controller._imagery_rows(
+              session.status, True)[0]] and any(r.title.text() == "My imagery" and r.isEnabled()
+                                                for r in run._rows),
+          "…back to a model with 1 source the form shows its rows and the search link again")
+    QgsProject.instance().removeMapLayer(layer.id())
+    session.project.models = saved_models
+    controller.draft.model, controller.draft.imagery, controller.draft.options, controller.draft.extra_imagery = \
+        saved_draft[0], saved_draft[1], saved_draft[2], saved_draft[3]
+    controller.refresh_run()
+
     # ---------- projects window ----------
     with state.lock:
         for n in range(70):
@@ -8371,7 +8532,8 @@ def main():
     # sign out
     menu_actions["Sign out"].triggered.emit(False)
     check(wait_until(lambda: content.stack.currentIndex() == 0, 3), "sign-out returns to the sign-in page")
-    check(not session.settings.value("auth_config_id"), "sign-out forgets the sign-in")
+    check(not auth.load_token(session.config) and not session.settings.value("auth_method"),
+          "sign-out forgets the sign-in")
 
     # dark theme renders too
     palette = QPalette()

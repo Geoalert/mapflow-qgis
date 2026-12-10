@@ -10,8 +10,8 @@ from urllib.parse import quote, urlencode
 
 from ..config import (IMAGE_DOWNLOAD_TIMEOUT_S, PROCESSINGS_PAGE_SIZE, PROJECTS_PAGE_SIZE, RESULT_TIMEOUT_S,
                       SEARCH_PAGE_SIZE)
-from ..core.models import (CatalogImage, ImageDownload, Mosaic, MosaicImage, PlannedProcessing, Processing, Project,
-                           StorageLimits, UserStatus, aois_geojson, planned_processings)
+from ..core.models import (CatalogImage, CostDetails, ImageDownload, Mosaic, MosaicImage, PlannedProcessing,
+                           Processing, Project, StorageLimits, UserStatus, aois_geojson, planned_processings)
 from ..core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, SortOrder
 from .http import Http
 
@@ -92,6 +92,13 @@ class MapflowApi:
         """A project and its processings (DELETE /projects/{id}). The answer is not read."""
         self.http.delete(f"projects/{project_id}", on_success=on_done, on_error=on_error, parse="text")
 
+    def link_model(self, project_id: str, model_id: str, on_done: Callable[[object], None],
+                   on_error: OnError = None) -> None:
+        """POST /projects/{id}/models/{model id}: the model joins the project's workflowDefs, as Mapflow Web's
+        "Add to project and use" does. Only who manages the project's models may do it. The answer is not read."""
+        self.http.post(f"projects/{project_id}/models/{model_id}", on_success=on_done, on_error=on_error,
+                       parse="text")
+
     def project(self, project_id: str, email: str, on_done: Callable[[Project], None],
                 on_error: OnError = None) -> None:
         self.http.get(f"projects/{project_id}", on_error=on_error,
@@ -125,6 +132,10 @@ class MapflowApi:
     def cost(self, payload: dict, on_done: Callable[[int], None], on_error: OnError = None) -> int:
         return self.http.post("processing/cost/v2", payload, parse="text", on_error=on_error,
                               on_success=lambda text: on_done(int(float(text.strip().strip('"')))))
+
+    def cost_details(self, payload: dict, on_done: Callable[[CostDetails], None], on_error: OnError = None) -> int:
+        return self.http.post("processing/cost/details/v2", payload, on_error=on_error,
+                              on_success=lambda data: on_done(CostDetails.from_api(data)))
 
     def start(self, payload: dict, on_done: Callable[[Optional[Processing]], None], on_error: OnError = None) -> None:
         def done(data):

@@ -146,13 +146,14 @@ class Config:
         return f"http://127.0.0.1:{REDIRECT_PORT}{REDIRECT_PATH}"
 
     @property
-    def token_config_name(self) -> str:
-        return f"mapflow_next_token_{self.env}"
+    def token_key(self) -> str:
+        """The plugin setting that keeps the API token (token sign-in)."""
+        return f"credentials/{self.env}/api_token"
 
     @property
     def refresh_token_key(self) -> str:
-        """Encrypted entry in the QGIS authentication database that keeps the browser sign-in."""
-        return f"mapflow_next/{self.env}/refresh_token"
+        """The plugin setting that keeps the refresh token (browser sign-in)."""
+        return f"credentials/{self.env}/refresh_token"
 
 
 def load_config(settings=None) -> Config:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal
 
@@ -73,6 +73,7 @@ class Processings(QObject):
     finished = pyqtSignal(object)           # a watched processing reached OK
     failed = pyqtSignal(object)             # a watched processing failed
     costReady = pyqtSignal(int, object, str)   # request token, credits or None, error text
+    costDetailsReady = pyqtSignal(int, object, str)     # token, CostDetails or None, error text (several sources)
     actionFailed = pyqtSignal(str)
     refreshed = pyqtSignal()                # a refresh of a list came back (or failed)
     listFailed = pyqtSignal(str)            # a line for the message bar: a list did not load
@@ -115,6 +116,7 @@ class Processings(QObject):
         self._cost_payload: Optional[dict] = None
         self._cost_token = 0
         self._cost_request = 0
+        self._cost_several = False      # the pending cost request is for a model with several sources
         self._gone_id: Optional[str] = None     # the project whose 403 or 404 was reported
         self._deleted: Set[str] = set()         # gone from Mapflow, though a reply in flight may still list it
         self._restarting: Set[str] = set()      # restarts sent and not answered: no second one for the same processing
@@ -648,6 +650,7 @@ class Processings(QObject):
         if not self.project:
             return
         self._cost_token = token
+        self._cost_several = draft.source_count > 1
         try:
             self._cost_payload = draft.payload(self.project.id, self.api.http.plugin_version)
         except ValueError:
@@ -663,15 +666,22 @@ class Processings(QObject):
         if self._cost_request:
             self.api.http.abort(self._cost_request)
         token = self._cost_token
+        # The payload has no credentials: the cost request never sends a tile layer's login.
+        if self._cost_several:
+            self._cost_request = self.api.cost_details(
+                self._cost_payload, lambda value: self.costDetailsReady.emit(token, value, ""),
+                lambda error: self.costDetailsReady.emit(token, None, error.message))
+            return
         self._cost_request = self.api.cost(self._cost_payload,
                                            lambda value: self.costReady.emit(token, value, ""),
                                            lambda error: self.costReady.emit(token, None, error.message))
 
     # ---------- start and actions ----------
 
-    def start(self, draft: RunDraft, credentials: Optional[Tuple[str, str]] = None) -> None:
-        """`credentials`: the login and password of a QGIS tile layer. They are in the request body only: nothing
-        here keeps them."""
+    def start(self, draft: RunDraft,
+              credentials: Union[None, Tuple[str, str], Dict[int, Tuple[str, str]]] = None) -> None:
+        """`credentials`: the login and password of a QGIS tile layer, or {source index: (login, password)} for a
+        model with several sources. They are in the request body only: nothing here keeps them."""
         payload = draft.payload(self.project.id, self.api.http.plugin_version, credentials)
 
         def done(processing: Optional[Processing]):
