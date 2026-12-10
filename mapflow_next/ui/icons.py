@@ -27,6 +27,11 @@ FEATHER = {
     "chevron-up": '<polyline points="18 15 12 9 6 15"/>',
     "chevron-left": '<polyline points="15 18 9 12 15 6"/>',
     "chevron-right": '<polyline points="9 18 15 12 9 6"/>',
+    "arrow-up-right": '<path fill="#000" stroke="none" transform="translate(-5.4 0.95)" '
+                      'd="M17.23 11.18 L18.77 5.80 Q19 5 18.20 5.23 '
+                      'L12.82 6.77 Q12 7 12.60 7.60 L13.97 8.97 '
+                      'L6.81 16.13 Q6.37 16.57 6.81 17.01 L6.99 17.19 Q7.43 17.63 7.87 17.19 '
+                      'L15.03 10.03 L16.40 11.40 Q17 12 17.23 11.18 Z"/>',
     "external": '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 '
                 '9"/>'
                 '<line x1="10" y1="14" x2="21" y2="3"/>',
@@ -89,7 +94,12 @@ FEATHER = {
              '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
     "book": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 '
             '3-3h7z"/>',
+    "home": '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
     "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    "folder-move": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'
+                   '<polyline points="12 10 15 13 12 16"/><line x1="8" y1="13" x2="15" y2="13"/>',
+    "sort": '<line x1="7" y1="4" x2="7" y2="20"/><polyline points="3 8 7 4 11 8"/>'
+            '<line x1="17" y1="20" x2="17" y2="4"/><polyline points="13 16 17 20 21 16"/>',
     "copy": '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>'
             '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     "sliders": '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" '

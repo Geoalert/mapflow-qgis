@@ -42,7 +42,7 @@ change must end the asking. Three rules follow, by **what triggered the request*
   collection when it arrives") is cleared in the failure path as well as in the success path, so the
   control that set it works again.
 - **The open project is gone** (the processings list answers 403 or 404 — deleted or unshared in Mapflow
-  Web): the poll stops, the user is told, and the plugin opens the default project.
+  Web): the poll stops, the user is told, and the plugin opens Home (the default project).
 - **Only reads may be sent again.** A create that timed out may still have landed, and sending it again
   would create twice.
 - `POLL_FAILURES_BEFORE_ALERT` lives in `config.py`: it is a first guess for live use to move.
@@ -56,6 +56,7 @@ specified is the behaviour in the table.
 - Protocol: OpenID Connect Authorization Code with PKCE
 - Hosts: `auth.mapflow.ai` in production, `auth-{env}.mapflow.ai` in staging, internal and duty
   (see `002_api.md`)
+- With the variable `mapflow_ru`, the same hosts on the domain `mapflow.ru` (`002_api.md` § The `mapflow.ru` domain)
 - Local redirect: `http://127.0.0.1:7070/qgis`, served by a listener the plugin opens for the sign-in
 - Token storage: the refresh token in the QGIS authentication database (encrypted); the access token in
   memory only

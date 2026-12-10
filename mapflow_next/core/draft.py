@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from .models import BillingType, DataProvider, Model, Project, UserStatus
+from .tile_layers import TileOffer, TileParams, nearest_zoom, user_defined
 
 MIN_BILLED_AREA_KM2 = 1.0
+# The imagery kinds a processing with several sources takes (the server refuses the others)
+MULTI_SOURCE_KINDS = frozenset({"provider", "tile"})
+MIN_ORDER = "min_order"     # Issue.code: the area is smaller than the imagery's provider sells
 
 
 @dataclass
@@ -29,8 +33,8 @@ class AreaOfInterest:
 
 @dataclass
 class ImageryChoice:
-    """Where the pixels come from. Exactly one of the three kinds."""
-    kind: str                                   # provider | my_imagery | catalog
+    """Where the pixels come from. Exactly one of the four kinds."""
+    kind: str                                   # provider | my_imagery | catalog | tile
     label: str
     provider: Optional[DataProvider] = None     # kind == provider
     zoom: Optional[int] = None
@@ -38,6 +42,9 @@ class ImageryChoice:
     image_ids: List[str] = field(default_factory=list)   # my_imagery (optional) or catalog
     catalog_provider: Optional[str] = None      # kind == catalog: the image's provider name
     min_area_km2: float = 0.0                   # kind == catalog: the smallest order the image's provider sells
+    tile_layer_id: Optional[str] = None         # kind == tile: the QGIS layer…
+    tile_name: str = ""                         # …its name
+    tile_params: Optional[TileParams] = field(default=None, repr=False)     # …and what is sent for it
 
     @classmethod
     def from_provider(cls, provider: DataProvider, zoom: Optional[int] = None) -> "ImageryChoice":
@@ -51,20 +58,57 @@ class ImageryChoice:
         label = f"{name} · {image_name}" if image_id and image_name else name
         return cls("my_imagery", label, mosaic_id=mosaic_id, image_ids=[image_id] if image_id else [])
 
+    def with_collection_name(self, old: str, new: str) -> None:
+        """A chosen collection (or one of its images) was renamed: the label starts with the collection's name."""
+        if self.kind == "my_imagery" and self.label.startswith(old):
+            self.label = new + self.label[len(old):]
+
     @classmethod
     def from_catalog(cls, image_id: str, provider_name: str, zoom: Optional[int], label: str,
                      min_area_km2: float = 0.0) -> "ImageryChoice":
         return cls("catalog", label, image_ids=[image_id], catalog_provider=provider_name, zoom=zoom,
                    min_area_km2=min_area_km2 or 0.0)
 
+    @classmethod
+    def from_tile(cls, offer: TileOffer, zoom: Optional[int] = None) -> "ImageryChoice":
+        """A usable QGIS tile layer, at the offered zoom nearest to `zoom` (18 when it is None)."""
+        zoom = nearest_zoom(offer.params.zooms, zoom)
+        return cls("tile", f"{offer.name} · zoom {zoom}", zoom=zoom, tile_layer_id=offer.layer_id,
+                   tile_name=offer.name, tile_params=offer.params)
+
+    @property
+    def identity(self) -> tuple:
+        """What tells one imagery choice from another (the key of the cost answer)."""
+        source = (self.provider.name if self.provider else self.tile_layer_id if self.kind == "tile"
+                  else self.mosaic_id)
+        kind = self.tile_params.source_type if self.tile_params else ""
+        address = self.tile_params.url if self.tile_params else ""
+        return self.kind, source, kind, address, self.zoom, tuple(self.image_ids)
+
     @property
     def source_name(self) -> str:
         """The imagery's provider as a person reads it."""
+        if self.kind == "tile":
+            return "QGIS tile layer"
         if self.kind == "provider" and self.provider:
             return self.provider.display_name
         if self.kind == "catalog":
             return (self.catalog_provider or "Catalog").replace("_", " ").title()
         return "My imagery"
+
+    @property
+    def allowed_with_several_sources(self) -> bool:
+        return self.kind in MULTI_SOURCE_KINDS
+
+    def same_source(self, other: "ImageryChoice") -> bool:
+        """The server's SOURCES_IDENTICAL rule: the same provider at the same zoom, or the same tile address."""
+        if self.kind != other.kind:
+            return False
+        if self.kind == "provider":
+            return self.provider.name == other.provider.name and self.zoom == other.zoom
+        if self.kind == "tile":
+            return self.tile_params.url == other.tile_params.url
+        return False
 
     @property
     def price_per_km2(self) -> Optional[float]:
@@ -75,7 +119,11 @@ class ImageryChoice:
             return 0.0
         return None
 
-    def source_params(self) -> dict:
+    def source_params(self, credentials: Optional[Tuple[str, str]] = None) -> dict:
+        """The `sourceParams` of the request. `credentials` (login, password) go into a tile layer's
+        `userDefined` and nowhere else."""
+        if self.kind == "tile":
+            return {"userDefined": user_defined(self.tile_params, self.zoom, credentials)}
         if self.kind == "provider":
             return {"dataProvider": {"providerName": self.provider.name, "zoom": str(self.zoom)}}
         if self.kind == "my_imagery":
@@ -98,6 +146,8 @@ def processing_meta(imagery: "ImageryChoice", version: str = "") -> Dict[str, st
         source = imagery.provider.name.lower()
     elif imagery.kind == "my_imagery":
         source = "my imagery"
+    elif imagery.kind == "tile":
+        source = imagery.tile_params.meta_source
     else:
         source = "imagery search"
     meta = {"source-app": "qgis", "source": source}
@@ -135,11 +185,14 @@ class Issue:
     # Ways out, shown as links next to the text: (label, where) with where one of "top_up",
     # "pricing" or "support". The form knows the addresses.
     links: Tuple[Tuple[str, str], ...] = ()
+    code: str = ""  # what kind of issue, where the form offers a fix of its own: MIN_ORDER
+    sources: Tuple[int, ...] = ()   # the sources (indexes) an imagery issue is about, for the group of each
 
 
 @dataclass
 class Coverage:
-    """How the area meets the chosen My imagery. Worked out on the map side (it takes geometry)."""
+    """How the area meets the chosen imagery that has a footprint (My imagery, or one catalog image). Worked
+    out on the map side (it takes geometry)."""
     name: str                                       # the collection or the image
     overlaps: bool
     clipped: Optional[AreaOfInterest] = None        # the part of the area inside the imagery
@@ -150,22 +203,71 @@ class RunDraft:
     model: Optional[Model] = None
     options: Set[str] = field(default_factory=set)
     aoi: Optional[AreaOfInterest] = None
-    imagery: Optional[ImageryChoice] = None
+    imagery: Optional[ImageryChoice] = None         # source 0
+    extra_imagery: List[Optional[ImageryChoice]] = field(default_factory=list)     # sources 1..N-1
     name: str = ""
     name_edited: bool = False
     scenario_id: Optional[str] = None
-    coverage: Optional[Coverage] = None             # set for My imagery; None when it doesn't apply
+    coverage: Optional[Coverage] = None             # set for imagery with a footprint; None for basemaps
     description: str = ""
 
     # ---- derived ----
 
     @property
     def processed_area(self) -> Optional[AreaOfInterest]:
-        """What gets processed and billed: for My imagery, the part of the area inside the imagery
-        (as the current plugin does); otherwise the area itself."""
+        """What gets processed and billed: for imagery with a footprint (My imagery, or one catalog image),
+        the part of the area inside the imagery; otherwise the area itself."""
         if self.aoi and self.coverage and self.coverage.overlaps and self.coverage.clipped:
             return self.coverage.clipped
         return self.aoi
+
+    @property
+    def source_count(self) -> int:
+        return self.model.source_count if self.model else 1
+
+    def titled(self, index: int, text: str) -> str:
+        """`text` about the source at `index`: with several sources it starts with the source's title."""
+        return f"{self.model.source_title(index)}: {text}" if self.source_count > 1 else text
+
+    def source_choices(self) -> List[Optional[ImageryChoice]]:
+        """The imagery of every source in index order, `None` for one not chosen yet."""
+        choices = [self.imagery] + list(self.extra_imagery)
+        return (choices + [None] * self.source_count)[:max(self.source_count, 1)]
+
+    def source(self, index: int) -> Optional[ImageryChoice]:
+        """The choice of source `index`; `None` when not chosen or outside the model."""
+        if index < 0 or index >= self.source_count:
+            return None
+        return self.source_choices()[index]
+
+    def set_source(self, index: int, choice: Optional[ImageryChoice]) -> None:
+        """Source 0 is `imagery`, the others `extra_imagery`. An index outside the model changes nothing."""
+        if index < 0 or index >= self.source_count:
+            return
+        if index == 0:
+            self.imagery = choice
+            return
+        while len(self.extra_imagery) < index:
+            self.extra_imagery.append(None)
+        self.extra_imagery[index - 1] = choice
+
+    def fit_sources(self) -> None:
+        """Make the choices fit the model. One source: no extra sources. Several: as many extra sources as the
+        model has, and a kind the server refuses (My imagery, catalog) becomes "not chosen". Idempotent."""
+        if self.source_count == 1:
+            self.extra_imagery = []
+            return
+        self.extra_imagery = list(self.extra_imagery)[:self.source_count - 1]
+        if self.imagery is not None and not self.imagery.allowed_with_several_sources:
+            self.imagery = None
+        self.extra_imagery = [c if c is not None and c.allowed_with_several_sources else None
+                              for c in self.extra_imagery]
+
+    def duplicate_sources(self) -> List[Tuple[int, int]]:
+        """Pairs (i, j), i < j, of sources that are the same imagery."""
+        choices = self.source_choices()
+        return [(i, j) for i in range(len(choices)) for j in range(i + 1, len(choices))
+                if choices[i] is not None and choices[j] is not None and choices[i].same_source(choices[j])]
 
     def default_name(self) -> str:
         parts = [self.model.short_name if self.model else "Processing"]
@@ -179,7 +281,11 @@ class RunDraft:
     def estimate(self) -> Optional[Estimate]:
         if not self.model or not self.aoi:
             return None
-        imagery_price = self.imagery.price_per_km2 if self.imagery else None
+        if self.source_count > 1:
+            prices = [c.price_per_km2 if c else None for c in self.source_choices()]
+            imagery_price = None if any(p is None for p in prices) else sum(prices)
+        else:
+            imagery_price = self.imagery.price_per_km2 if self.imagery else None
         return Estimate(billed_km2=max(self.processed_area.area_km2, MIN_BILLED_AREA_KM2),
                         model_price=self.model.base_price,
                         options_price=self.model.price(self.options) - self.model.base_price,
@@ -211,22 +317,34 @@ class RunDraft:
             if status and status.max_aois and area.polygons > status.max_aois:
                 found.append(Issue("area", f"Use up to {status.max_aois} polygons in one processing "
                                            f"(this layer has {area.polygons})."))
+        if self.source_count > 1:
+            for i, choice in enumerate(self.source_choices()):
+                title = self.model.source_title(i)
+                if choice is None:
+                    found.append(Issue("imagery", f"Choose imagery for {title}.", sources=(i,)))
+                elif not choice.allowed_with_several_sources:
+                    found.append(Issue("imagery", self.titled(i, "Choose a data provider or a QGIS tile layer."),
+                                       sources=(i,)))
+            for i, j in self.duplicate_sources():
+                found.append(Issue("imagery", f"{self.model.source_title(i)} and {self.model.source_title(j)} are "
+                                              "the same imagery. Choose a different one for each image.",
+                                   sources=(i, j)))
         if not self.imagery:
-            found.append(Issue("imagery", "Choose imagery."))
+            if self.source_count == 1:
+                found.append(Issue("imagery", "Choose imagery."))
         else:
+            # The plan access and the minimum order are checked for source 0 only: catalog and My imagery are
+            # not offered for a processing with several sources (the server refuses them).
             if self.imagery.kind == "catalog" and status is not None \
                     and not status.can_search(self.imagery.catalog_provider):
                 found.append(Issue("account", f"{self.imagery.source_name} imagery isn't included in your plan. "
                                               "Switch to a Premium plan, or ask support to enable it.",
                                    (("See plans", "pricing"), ("Contact support", "support"))))
-            minimum, source = self.imagery.min_area_km2, self.imagery.source_name
-            if self.imagery.kind == "provider" and self.imagery.provider:
-                minimum = max(minimum, self.imagery.provider.min_area_km2)
-            elif self.imagery.kind == "catalog" and status is not None:
-                minimum = max(minimum, status.min_area_for(self.imagery.catalog_provider))
+            minimum, source = self.min_order(status)
             if self.aoi and minimum and self.processed_area.area_km2 < minimum:
-                found.append(Issue("imagery", f"{source} sells at least {minimum:,.2f} km² per order; the area is "
-                                              f"{self.processed_area.area_km2:,.2f} km². Choose a larger area."))
+                found.append(Issue("area", f"{source} sells at least {minimum:,.2f} km² per order; the area is "
+                                           f"{self.processed_area.area_km2:,.2f} km². Choose a larger area or "
+                                           "confirm to enlarge it automatically.", code=MIN_ORDER))
         if status and not found:
             if status.billing is BillingType.credits:
                 estimate = self.estimate()
@@ -240,16 +358,49 @@ class RunDraft:
                                                   f"{status.remaining_area_km2:,.2f} km² left."))
         return found
 
-    def payload(self, project_id: str, version: str = "") -> dict:
-        """The `POST /processings/v2` body (also accepted by `/processing/cost/v2`)."""
+    def min_order(self, status=None) -> Tuple[float, str]:
+        """(km², source name): the smallest order the chosen imagery's provider sells; 0 when it has no minimum."""
+        if self.source_count > 1:
+            found = [(c.provider.min_area_km2, c.source_name) for c in self.source_choices()
+                     if c is not None and c.kind == "provider" and c.provider]
+            return max(found, key=lambda pair: pair[0], default=(0.0, ""))
+        if not self.imagery:
+            return 0.0, ""
+        minimum = self.imagery.min_area_km2
+        if self.imagery.kind == "provider" and self.imagery.provider:
+            minimum = max(minimum, self.imagery.provider.min_area_km2)
+        elif self.imagery.kind == "catalog" and status is not None:
+            minimum = max(minimum, status.min_area_for(self.imagery.catalog_provider))
+        return minimum, self.imagery.source_name
+
+    def payload(self, project_id: str, version: str = "",
+                credentials: Union[None, Tuple[str, str], Dict[int, Tuple[str, str]]] = None) -> dict:
+        """The `POST /processings/v2` body (also accepted by `/processing/cost/v2` and `/cost/details/v2`).
+        A model with one source gets `params.sourceParams`; a model with several gets `params.sources`, one
+        item per source in index order. Never both.
+
+        `credentials`: the login and password of a tile layer, for the start only; the cost request has none.
+        One source: a (login, password) tuple. Several sources: a dict {index: (login, password)}."""
         if not (self.model and self.aoi and self.imagery):
             raise ValueError("The draft is incomplete")
+        if self.source_count > 1:
+            choices = self.source_choices()
+            if any(choice is None for choice in choices):
+                raise ValueError("The draft is incomplete")
+            if credentials is not None and not isinstance(credentials, dict):
+                raise ValueError("A processing with several sources takes credentials by source index")
+            by_index = credentials or {}
+            params = {"sources": [choice.source_params(by_index.get(i)) for i, choice in enumerate(choices)]}
+        else:
+            if isinstance(credentials, dict):
+                raise ValueError("A processing with one source takes a (login, password) tuple")
+            params = {"sourceParams": self.imagery.source_params(credentials)}
         body = {
             "name": self.effective_name(),
             "projectId": project_id,
             "wdId": self.model.id,
             "geometry": self.processed_area.geometry,
-            "params": {"sourceParams": self.imagery.source_params()},
+            "params": params,
             "blocks": self.model.blocks_payload(self.options),
             "meta": processing_meta(self.imagery, version),
         }

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional
 
 
 def km2(value: float) -> str:
@@ -56,9 +56,24 @@ def when(moment: Optional[datetime], now: Optional[datetime] = None) -> str:
 
 
 def size(num_bytes: int) -> str:
-    value = float(num_bytes)
+    value = abs(float(num_bytes))
+    sign = "-" if num_bytes < 0 else ""
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if value < 1024 or unit == "TB":
-            return f"{value:,.0f} {unit}" if unit in ("B", "KB") else f"{value:,.1f} {unit}"
+            precision = 0 if unit in ("B", "KB") else 1
+            return f"{sign}{value:,.{precision}f} {unit}"
         value /= 1024
     return f"{num_bytes} B"
+
+
+def size_limit(num_bytes: int) -> str:
+    """A size limit as people say it: "2 GB", not "2.0 GB"."""
+    return size(num_bytes).replace(".0 ", " ")
+
+
+def cost_lines_by_source(titles: List[str], details) -> List[str]:
+    """The cost of a processing with several sources, one line per source in index order (0 for a source the
+    answer does not list), then the processing itself. `details` is a `CostDetails`."""
+    lines = [f"{title}: {details.data_cost_by_source.get(index, 0):,} credits" for index, title in enumerate(titles)]
+    lines.append(f"Processing: {details.processing_cost:,} credits")
+    return lines

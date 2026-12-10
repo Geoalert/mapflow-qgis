@@ -1,7 +1,7 @@
 # 003 Local Storage
 
 ## Purpose
-Describe the plugin's local persistence layer. No database — all persistence is via QgsSettings (key-value store in QGIS profile), the QGIS authentication database, custom properties on the layers the plugin adds, and temporary files.
+Describe the plugin's local persistence layer. No database — all persistence is via QgsSettings (key-value store in QGIS profile), custom properties on the layers the plugin adds, and temporary files.
 
 ## Content
 
@@ -23,7 +23,8 @@ list is gone). A user who moves over signs in again and sets the output folder a
 | Key | Type | Purpose |
 |-----|------|---------|
 | `auth_method` | string | How the user signed in: browser (OAuth2) or token |
-| `auth_config_id` | string | Id of the Basic configuration in the QGIS authentication database that holds the API token. Never the token itself |
+| `credentials/{env}/api_token` | string | The API token (token sign-in), per environment |
+| `credentials/{env}/refresh_token` | string | The OAuth2 refresh token (browser sign-in), per environment |
 | `project_id` | string | The project that was open last |
 
 #### Preferences
@@ -32,6 +33,7 @@ list is gone). A user who moves over signs in again and sets the output folder a
 | `results_mode` | string (`"file"` / `"tiles"`) | How results are added to the map |
 | `output_dir` | string | Folder for saved results. Empty: `<Documents>/Mapflow` |
 | `auto_load` | bool | Add the result of a processing started here to the map when it finishes |
+| `skip_tile_login_alert` | bool | The user ticked "Don't show this again" in the alert that comes before the plugin sends the login and password of a QGIS tile layer (`002_B_processing_api.md` § Imagery from a QGIS tile layer) |
 
 #### Projects and ratings
 | Key | Type | Purpose |
@@ -54,6 +56,7 @@ from its default.
 | Variable | Type | Purpose |
 |----------|------|---------|
 | `variables/mapflow_env` | string | Environment: production/staging/internal/duty. Empty: production |
+| `variables/mapflow_ru` | string | `true`: the plugin uses the domain `mapflow.ru` in place of `mapflow.ai` (`002_api.md` § The `mapflow.ru` domain). Empty: `mapflow.ai` |
 
 The 3.x variables `mapflow_project_id`, `zoom_selector`, `mapflow_raw_error` and `mapflow_max_aois` are
 not read.
@@ -62,16 +65,20 @@ not read.
 ADMIN role and skipped the project list. Mapflow Next has no special path for the ADMIN role. This was an
 internal tool; it is deliberately absent and is not part of the user documentation.
 
-### QGIS authentication database
-Secrets are stored encrypted in the QGIS authentication database, per environment, never in QgsSettings:
-
-| Entry | Kind | Holds |
-|-------|------|-------|
-| `mapflow_next_token_{env}` | Basic authentication configuration | The API token (token sign-in) |
-| `mapflow_next/{env}/refresh_token` | authentication setting | The OAuth2 refresh token (browser sign-in) |
+### Saved sign-in
+The API token and the refresh token are kept in the plugin's QgsSettings (above), per environment, as the
+3.x plugin kept its token. The QGIS authentication database is not used for them: it asks for its master
+password, or for access to the system keychain, the first time a secret is written or read in a QGIS
+session, which put a password prompt in front of every sign-in and every start of QGIS. The cost is that
+the tokens are readable in the QGIS profile's settings file; they are never logged.
 
 The access token lives in memory only. The plugin renews it itself (see `005_interactions.md`); QGIS's
-OAuth2 method is not used. Signing out removes the entry of the method in use.
+OAuth2 method is not used. Signing out removes both tokens.
+
+4.0 prereleases kept the tokens in the QGIS authentication database. They are not read back (that would ask
+for the master password): `auth_config_id` is removed and the user signs in once more. The plugin reads the
+authentication database only for a QGIS tile layer whose source uses an authentication configuration, to
+send that layer's login with a processing.
 
 ### Layer group
 Every layer the plugin adds goes into one group named **Mapflow** at the top of the Layers panel. The
@@ -92,3 +99,8 @@ the plugin makes a new one the next time it adds a layer. The 3.x plugin remembe
 | `{output_dir}/.downloads/` | A result being downloaded, before it is converted and moved into place |
 | a folder made with `tempfile.mkdtemp()` once per session | Catalog preview pictures and the files GDAL derives from them. Private to the user, removed at unload. File names never carry an id as the server sent it: ids are made safe first |
 | `{tempDir}/mapflow_next_icons/` | Icons drawn for the current theme and scale |
+
+After a result is converted to GeoPackage, the finished file is moved into the output directory
+and the temporary GeoJSON is removed. Cancelling the conversion removes the temporary GeoJSON and
+any partial GeoPackage. If the writer falls back to GeoJSON, it moves that file into the output
+directory as the result.

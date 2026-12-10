@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from .tile_layers import hide_address_params, hide_addresses
+
 GENERIC = "Something went wrong on our side. Contact us at help@geoalert.io and we will sort it out."
 
 CODES: Dict[str, str] = {
@@ -115,6 +117,10 @@ CODES: Dict[str, str] = {
     'MAXAR_PROVIDERS_UNAVAILABLE': 'Upgrade your subscription to get access to Maxar imagery',
     'ProviderMinAreaError': 'Geometry area is {aoiArea} sq km, which is smaller than the minimum required area for '
                             '{providerName} data provider ({providerMinArea} sq km)',
+    'SOURCE_COUNT_MISMATCH': 'This model needs {expected} sources, the request has {actual}.',
+    'SOURCE_PARAMS_CONFLICT': 'The request sets the imagery in two ways at once. Update the plugin or contact support.',
+    'SOURCE_NOT_SUPPORTED': 'Source {index} ({sourceType}) is not supported in a processing with several sources.',
+    'SOURCES_IDENTICAL': 'Sources {indexes} are the same. Choose a different imagery for each source.',
     'TOO_LARGE_PROCESSING': 'The processing area is too large: {area} sq.m exceeds the {aoiAreaLimit} sq.m limit. '
                             'Reduce the area of interest.',
 }
@@ -131,10 +137,31 @@ class _Default(dict):
         return "?"
 
 
+def _one_based(params: Dict[str, Any]) -> Dict[str, Any]:
+    def shift(value: Any) -> str:
+        try:
+            return str(int(value) + 1)
+        except (TypeError, ValueError):
+            return str(value)
+
+    result = dict(params)
+    if "index" in result:
+        result["index"] = shift(result["index"])
+    if "indexes" in result:
+        raw = result["indexes"]
+        items = raw if isinstance(raw, (list, tuple)) else str(raw).strip("[] ").split(",")
+        result["indexes"] = ", ".join(shift(item) for item in items if str(item).strip())
+    return result
+
+
 def describe(code: Optional[str], params: Optional[Dict[str, Any]] = None, message: Optional[str] = None) -> str:
     """A readable sentence for an error: the known template filled with its parameters, else the
-    backend's own message with its parameters, else a generic line."""
-    params = dict(params or {})
+    backend's own message with its parameters, else a generic line. An address in the parameters or in the
+    message is shown as its host: it can carry a key (a processing on a QGIS tile layer)."""
+    return hide_addresses(_describe(code, hide_address_params(dict(params or {})), message))
+
+
+def _describe(code: Optional[str], params: Dict[str, Any], message: Optional[str]) -> str:
     if code == "TOO_LARGE_PROCESSING":
         # The backend reports square metres; people think in km²
         for key in ("area", "aoiAreaLimit"):
@@ -144,6 +171,9 @@ def describe(code: Optional[str], params: Optional[Dict[str, Any]] = None, messa
                 pass
         return ("The area is too large: {area} km² is over the {aoiAreaLimit} km² limit of your plan. "
                 "Reduce the area of interest.").format_map(_Default(params))
+    if code in ("SOURCE_NOT_SUPPORTED", "SOURCES_IDENTICAL"):
+        # The backend counts sources from 0; the plugin shows them from 1
+        params = _one_based(params)
     if "existing_image_id" in params:
         # The data catalog refuses a file a collection already has; its code varies, its parameters don't
         return f"“{params.get('filename') or 'This image'}” is already in this collection."
@@ -157,3 +187,17 @@ def describe(code: Optional[str], params: Optional[Dict[str, Any]] = None, messa
     if message and details:
         return f"{message} ({details})"
     return message or details or GENERIC
+
+
+_LINK_FAILURES = {403: "This image can't be downloaded.",
+                  404: "The image wasn't found. It may have been deleted.",
+                  409: "The image isn't ready for download yet. Try again later."}
+_FILE_FAILURES = {403: "The download link was refused or has expired. Try again.",
+                  404: "The download link was refused or has expired. Try again."}
+
+
+def image_download_failure(step: str, status: Optional[int], fallback: str) -> str:
+    """The line for a failed image download. `step` is "link" (Mapflow's request for the address) or "file" (the
+    request to that address). Other statuses, and the failures that have none (network, timeout, disk), keep
+    `fallback`, which already says the cause in plain words."""
+    return (_LINK_FAILURES if step == "link" else _FILE_FAILURES).get(status or 0, fallback)

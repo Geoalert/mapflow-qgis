@@ -5,10 +5,13 @@ Every parser tolerates missing and extra keys, so a non-breaking API change neve
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+
+from .tile_layers import host_of
 
 
 def parse_datetime(value: Any) -> Optional[datetime]:
@@ -69,7 +72,7 @@ class Role(str, Enum):
 
     @property
     def can_manage(self) -> bool:
-        """Rename, delete and restart processings."""
+        """Rename and delete processings."""
         return self in (Role.maintainer, Role.owner)
 
 
@@ -90,6 +93,52 @@ class Block:
                    optional=bool(data.get("optional")))
 
 
+# A WD names its sources with keys (letters, digits, `_` and `-`). Change detection's are `before` and `after`.
+_SOURCE_WORDS = {"before": "Before", "after": "After"}
+
+
+def source_word(label: Optional[str], index: int) -> str:
+    """What the plugin calls source `index`: "Before" and "After" for change detection, another WD key as words
+    ("t_2020" → "T 2020"), and "Image 1", "Image 2", … (1-based) when the WD names none."""
+    words = re.sub(r"[_-]+", " ", label or "").strip()
+    if not words:
+        return f"Image {index + 1}"
+    return _SOURCE_WORDS.get(words.lower()) or words[:1].upper() + words[1:]
+
+
+def compares_before_after(sources: List["WorkflowSource"]) -> bool:
+    """A change detection model: an earlier image (`before`) and a later one (`after`)."""
+    return [(s.label or "").lower() for s in sources] == ["before", "after"]
+
+
+# Under the source groups of a change detection model: Before and After are times, not providers. Swapped, the new
+# buildings come out as demolished.
+BEFORE_AFTER_HINT = ("Before is the earlier image, After is the later one. The model finds what appeared or "
+                     "disappeared between them.")
+
+
+@dataclass
+class WorkflowSource:
+    """One imagery input of a workflow definition."""
+    index: int
+    label: Optional[str] = None
+
+    @property
+    def title(self) -> str:
+        """What the form calls this source (see `source_word`)."""
+        return source_word(self.label, self.index)
+
+    @classmethod
+    def list_from_api(cls, items: Any) -> List["WorkflowSource"]:
+        """`sources: [{index, label}]` in index order. A missing or invalid list (an old server) is one source."""
+        found = []
+        for position, item in enumerate(items if isinstance(items, list) else []):
+            if isinstance(item, dict):
+                index = item.get("index")
+                found.append(cls(index if isinstance(index, int) else position, item.get("label") or None))
+        return sorted(found, key=lambda source: source.index) or [cls(0, None)]
+
+
 @dataclass
 class Model:
     """A workflow definition: one AI model (or pipeline) with optional blocks."""
@@ -98,6 +147,30 @@ class Model:
     description: str = ""
     base_price: float = 0.0
     blocks: List[Block] = field(default_factory=list)
+    # In /user/status: "default" (Mapflow's), "custom" (made for and connected to this account) or "lab". Empty
+    # where the answer doesn't say, as in a project's workflowDefs.
+    kind: str = ""
+    display_name: str = ""
+    created: Optional[datetime] = None
+    recommended_zoom: Optional[int] = None      # requirements › sources › xyz › recommended, when Mapflow sets it
+    sources: List[WorkflowSource] = field(default_factory=list)
+
+    @property
+    def source_count(self) -> int:
+        """How many imagery sources a processing of this model needs (1 when the server sends no list)."""
+        return max(1, len(self.sources))
+
+    def source_title(self, index: int) -> str:
+        """The title of source `index` (see `WorkflowSource.title`); "Image N" for an index outside the list."""
+        source = next((s for s in self.sources if s.index == index), None)
+        return source.title if source else f"Image {index + 1}"
+
+    def sources_summary(self) -> str:
+        """ "2 images: Before, After" for a model with several sources, "" for one: it says before the run form that
+        the model needs more than one image."""
+        if self.source_count < 2:
+            return ""
+        return f"{self.source_count} images: " + ", ".join(s.title for s in self.sources)
 
     @classmethod
     def from_api(cls, data: dict) -> "Model":
@@ -109,7 +182,17 @@ class Model:
         else:
             base = sum(b.price for b in blocks if not b.optional)
         return cls(id=str(data.get("id", "")), name=data.get("name", ""),
-                   description=data.get("description") or "", base_price=base, blocks=blocks)
+                   description=data.get("description") or "", base_price=base, blocks=blocks,
+                   kind=str(data.get("kind") or "").strip().lower(),
+                   display_name=str(data.get("displayName") or "").strip(),
+                   created=parse_datetime(data.get("created")),
+                   recommended_zoom=_recommended_zoom(data.get("requirements")),
+                   sources=WorkflowSource.list_from_api(data.get("sources")))
+
+    @property
+    def is_custom(self) -> bool:
+        """Made for this account and connected to it (`kind: custom` in /user/status)."""
+        return self.kind == "custom"
 
     @property
     def options(self) -> List[Block]:
@@ -130,6 +213,19 @@ class Model:
         while text and not text[0].isalnum() and text[0] not in "[(":
             text = text[1:].lstrip()
         return text or self.name
+
+
+def _recommended_zoom(requirements: Any) -> Optional[int]:
+    """The zoom Mapflow recommends for tile sources: the lowest of the recommended range of XYZ (TMS and
+    quadkey carry the same range)."""
+    sources = requirements.get("sources") if isinstance(requirements, dict) else None
+    for name in ("xyz", "tms", "quadkey"):
+        source = sources.get(name) if isinstance(sources, dict) else None
+        recommended = source.get("recommended") if isinstance(source, dict) else None
+        zoom = recommended.get("min_zoom", recommended.get("max_zoom")) if isinstance(recommended, dict) else None
+        if isinstance(zoom, (int, float)) and not isinstance(zoom, bool):
+            return int(zoom)
+    return None
 
 
 # ---------- imagery sources ----------
@@ -197,6 +293,8 @@ class UserStatus:
     # Model id and name → its options' descriptions (block name → text), the options' hover texts. From here:
     # the project's models (workflowDefs) come with these descriptions empty
     option_descriptions: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # Every model the account can run, as /user/status lists them (with their `kind`)
+    models: List[Model] = field(default_factory=list)
 
     @classmethod
     def from_api(cls, data: dict) -> "UserStatus":
@@ -216,9 +314,12 @@ class UserStatus:
                 if key:
                     min_areas[str(key).lower()] = minimum
         descriptions: Dict[str, Dict[str, str]] = {}
+        models: List[Model] = []
         for model in data.get("models") or []:
             if not isinstance(model, dict):
                 continue
+            if model.get("id") and not any(m.id == str(model["id"]) for m in models):
+                models.append(Model.from_api(model))
             texts = {str(b["name"]): (b.get("description") or "").strip() for b in model.get("blocks") or []
                      if isinstance(b, dict) and b.get("name")}
             for key in (model.get("id"), model.get("name")):
@@ -231,7 +332,13 @@ class UserStatus:
                    search_providers=search,
                    review_enabled=bool(data.get("reviewWorkflowEnabled")),
                    max_aois=int(_num(data.get("maxAoisPerProcessing"), 10)) or 10,
-                   min_areas=min_areas, option_descriptions=descriptions)
+                   min_areas=min_areas, option_descriptions=descriptions, models=models)
+
+    @property
+    def custom_models(self) -> List["Model"]:
+        """The models made for this account (`kind: custom`), newest first."""
+        custom = [m for m in self.models if m.is_custom]
+        return sorted(custom, key=lambda m: m.created.timestamp() if m.created else 0.0, reverse=True)
 
     def can_search(self, provider: Optional[str]) -> bool:
         """Whether the plan includes a catalog provider (searchDataProviders, by name or display name).
@@ -244,7 +351,34 @@ class UserStatus:
         return self.min_areas.get((provider or "").lower(), 0.0)
 
 
+def offered_models(project_models: List["Model"], status: Optional["UserStatus"]) -> List["Model"]:
+    """The models the run form offers: the project's, then every other model of /user/status (any kind) that the
+    project doesn't list, as Mapflow Web does. A custom model the project lists too keeps the project's prices and
+    options, and is named as the account's."""
+    custom = {m.id: m for m in (status.custom_models if status else [])}
+    models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
+              if m.id in custom else m for m in project_models]
+    known = {m.id for m in models}
+    # The custom ones first (newest first), then the others in the order /user/status lists them
+    for m in list(custom.values()) + [m for m in (status.models if status else []) if not m.is_custom]:
+        if m.id not in known:
+            known.add(m.id)
+            models.append(m)
+    return models
+
+
+def is_linked(model: "Model", project_models: List["Model"]) -> bool:
+    """Whether the open project lists the model in its workflowDefs."""
+    return any(m.id == model.id for m in project_models)
+
+
 # ---------- projects ----------
+
+# Mapflow makes a default project for every account. Like Mapflow Web, the plugin calls it Home: the place for
+# processings that are in no project yet, to be sorted into projects later if the user wants.
+HOME = "Home"
+HOME_DESCRIPTION = "Processings that are in no project"
+
 
 @dataclass
 class Project:
@@ -319,6 +453,16 @@ class Project:
         return self.members > 0 or self.role is not Role.owner
 
     @property
+    def title(self) -> str:
+        """The name the user sees: Home for the default project, as in Mapflow Web."""
+        return HOME if self.is_default else (self.name or "Untitled project")
+
+    @property
+    def can_edit(self) -> bool:
+        """Rename and delete are offered to the owner, never for the default project (spec/002_A)."""
+        return self.role is Role.owner and not self.is_default
+
+    @property
     def processings_count(self) -> int:
         return self.total if self.total is not None else self.succeeded + self.failed + self.in_progress
 
@@ -345,6 +489,11 @@ class Status(str, Enum):
     def is_terminal(self) -> bool:
         return self in (Status.ok, Status.failed, Status.refunded, Status.cancelled)
 
+    @property
+    def can_restart(self) -> bool:
+        """The statuses the plugin offers Restart for: failed and cancelled, not in progress or awaiting."""
+        return self in (Status.failed, Status.cancelled)
+
 
 @dataclass
 class Message:
@@ -361,6 +510,13 @@ class SourceInfo:
     zoom: Optional[int] = None
     mosaic_id: Optional[str] = None
     image_ids: List[str] = field(default_factory=list)
+    url: str = field(default="", repr=False)    # custom: the tile address the processing was started with
+    source_type: str = ""                       # custom: XYZ | TMS | QUADKEY
+
+    @property
+    def host(self) -> str:
+        """The host of a custom tile address: all that a card shows of it, since an address can carry a key."""
+        return host_of(self.url)
 
     @classmethod
     def from_params(cls, params: Optional[dict]) -> "SourceInfo":
@@ -385,8 +541,66 @@ class SourceInfo:
             return cls("catalog", provider=p.get("dataProvider") or "", zoom=zoom(p.get("zoom")),
                        image_ids=list(p.get("imageIds") or []))
         if source.get("userDefined"):
-            return cls("custom", zoom=zoom(source["userDefined"].get("zoom")))
+            # The login and password of the layer are never read back
+            p = source["userDefined"]
+            url, kind = p.get("url"), p.get("sourceType")
+            return cls("custom", zoom=zoom(p.get("zoom")), url=url if isinstance(url, str) else "",
+                       source_type=kind.upper() if isinstance(kind, str) else "")
         return cls()
+
+
+@dataclass
+class ProcessingSource:
+    """One imagery source of a processing, from the output `sources[]`. The login and password of a custom
+    layer are never read."""
+    index: int = 0
+    label: Optional[str] = None
+    source_type: str = ""
+    data_provider_id: Optional[str] = None
+    data_provider_name: Optional[str] = None
+    raster_id: str = ""
+    raster_tile_url: str = ""
+    raster_tilejson_url: str = ""
+    info: SourceInfo = field(default_factory=SourceInfo)
+
+    @property
+    def title(self) -> str:
+        """What the card and the map call this source (see `source_word`)."""
+        return source_word(self.label, self.index)
+
+    @classmethod
+    def from_api(cls, item: dict, position: int = 0) -> "ProcessingSource":
+        raster = item.get("rasterLayer") if isinstance(item.get("rasterLayer"), dict) else {}
+        index = item.get("index")
+        return cls(index=index if isinstance(index, int) else position, label=item.get("label") or None,
+                   source_type=item.get("sourceType") or "",
+                   data_provider_id=item.get("dataProviderId") or None,
+                   data_provider_name=item.get("dataProviderName") or None,
+                   raster_id=str(raster.get("id") or ""), raster_tile_url=raster.get("tileUrl") or "",
+                   raster_tilejson_url=raster.get("tileJsonUrl") or "",
+                   info=SourceInfo.from_params({"sourceParams": item.get("sourceParams")}))
+
+
+@dataclass
+class CostDetails:
+    """`POST /processing/cost/details/v2`: the parts of the cost. The answer has no total."""
+    data_cost: int = 0
+    processing_cost: int = 0
+    data_cost_by_source: Dict[int, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, data: Any) -> "CostDetails":
+        data = data if isinstance(data, dict) else {}
+        by_source = {}
+        for item in data.get("dataCostBySource") or []:
+            if isinstance(item, dict) and isinstance(item.get("index"), int):
+                by_source[item["index"]] = int(_num(item.get("cost")))
+        return cls(data_cost=int(_num(data.get("dataCost"))), processing_cost=int(_num(data.get("processingCost"))),
+                   data_cost_by_source=by_source)
+
+    @property
+    def total(self) -> int:
+        return self.data_cost + self.processing_cost
 
 
 @dataclass
@@ -412,6 +626,7 @@ class Processing:
     review_status: Optional[str] = None
     style_name: Optional[str] = None
     rating: int = 0                     # the user's rating of the results, when Mapflow sends it
+    sources: List[ProcessingSource] = field(default_factory=list)   # empty for a response without `sources`
 
     @classmethod
     def from_api(cls, data: dict) -> "Processing":
@@ -424,6 +639,9 @@ class Processing:
             if isinstance(m, dict):
                 messages.append(Message(code=m.get("code", ""), params=m.get("parameters") or m.get("params") or {},
                                         text=m.get("message") or ""))
+        sources = sorted((ProcessingSource.from_api(item, i) for i, item in enumerate(data.get("sources") or [])
+                          if isinstance(item, dict)), key=lambda source: source.index) \
+            if isinstance(data.get("sources"), list) else []
         return cls(id=str(data.get("id", "")), name=data.get("name") or "",
                    project_id=str(data.get("projectId") or ""),
                    status=Status.parse(data.get("status")),
@@ -438,7 +656,19 @@ class Processing:
                                    if isinstance(b, dict) and b.get("enabled")],
                    review_status=review.get("reviewStatus"),
                    style_name=wd.get("styleName") or vector.get("styleName"),
-                   rating=_rating(data.get("rating")))
+                   rating=_rating(data.get("rating")), sources=sources)
+
+    @property
+    def source_list(self) -> List[ProcessingSource]:
+        """All sources; a response without `sources` counts as one, from the top-level fields."""
+        if self.sources:
+            return self.sources
+        return [ProcessingSource(index=0, label=None, raster_tile_url=self.raster_tile_url,
+                                 raster_tilejson_url=self.raster_tilejson_url, info=self.source)]
+
+    @property
+    def is_multi_source(self) -> bool:
+        return len(self.sources) > 1
 
     @property
     def is_done(self) -> bool:
@@ -447,6 +677,11 @@ class Processing:
     @property
     def is_running(self) -> bool:
         return not self.status.is_terminal
+
+    @property
+    def is_awaiting(self) -> bool:
+        """Waiting for its imagery order (a catalog image being bought) to be delivered; nothing runs yet."""
+        return self.status is Status.awaiting
 
     @property
     def needs_review(self) -> bool:
@@ -473,6 +708,39 @@ def aois_geojson(data: Any) -> dict:
     features = [{"type": "Feature", "geometry": a["geometry"], "properties": {"id": a.get("id")}}
                 for a in aois or [] if isinstance(a, dict) and a.get("geometry")]
     return {"type": "FeatureCollection", "features": features}
+
+
+@dataclass
+class PlannedProcessing:
+    """A planned processing (a search template) of the project, as GET /processings/template/project/{id} lists it.
+    The plugin only shows it: Mapflow Web manages it."""
+    id: str
+    name: str
+    status: str = ""
+    project_id: str = ""
+
+    @classmethod
+    def from_api(cls, data: Dict[str, Any]) -> "PlannedProcessing":
+        return cls(id=str(data.get("id", "")), name=data.get("name") or "", status=str(data.get("status") or ""),
+                   project_id=str(data.get("projectId") or ""))
+
+    @property
+    def status_text(self) -> str:
+        """The backend's status in sentence case: `SEARCHING` reads `Searching`."""
+        return self.status.replace("_", " ").strip().capitalize()
+
+    @property
+    def status_tone(self) -> str:
+        """The kind of the status pill: one of the plain pill kinds."""
+        status = self.status.strip().lower()
+        return "err" if status == "failed" else "run" if status == "searching" else "gray"
+
+
+def planned_processings(data: Any) -> List[PlannedProcessing]:
+    """GET /processings/template/project/{id}: a list of templates. Anything else is an empty list, and an item that
+    is not an object or has no id is skipped."""
+    return [PlannedProcessing.from_api(item) for item in data if isinstance(item, dict) and item.get("id")] \
+        if isinstance(data, list) else []
 
 
 # ---------- imagery catalog and My imagery ----------
@@ -526,6 +794,37 @@ class CatalogImage:
             else self.id
 
 
+def _whole(value: Any) -> Optional[int]:
+    """A number of the API as a whole number; None for anything else (null, text, a bool)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+@dataclass
+class StorageLimits:
+    """GET rasters/memory: what an upload may be. None means "no value": the built-in limit applies, or, for
+    `free_bytes`, the free space is not known or not limited. Free space can be negative above quota."""
+    max_upload_bytes: Optional[int] = None
+    max_side_pixels: Optional[int] = None       # maxPixelCount: a limit on a side, as 3.x applied it
+    free_bytes: Optional[int] = None
+    storage_used_bytes: Optional[int] = None
+    storage_limit_bytes: Optional[int] = None
+
+    @classmethod
+    def from_api(cls, data: Any) -> "StorageLimits":
+        data = data if isinstance(data, dict) else {}
+        upload, side = _whole(data.get("maxUploadFileSize")), _whole(data.get("maxPixelCount"))
+        limit, free = _whole(data.get("memoryLimit")), _whole(data.get("memoryFree"))
+        limit = limit if limit is not None and limit > 0 else None
+        free = free if limit is not None else None
+        used = max(0, limit - free) if limit is not None and free is not None else _whole(data.get("memoryUsed"))
+        return cls(max_upload_bytes=upload if upload and upload > 0 else None,
+                   max_side_pixels=side if side and side > 0 else None,
+                   # With the storage not limited, Mapflow sends no limit and no free space
+                   free_bytes=free, storage_used_bytes=used, storage_limit_bytes=limit)
+
+
 @dataclass
 class Mosaic:
     id: str
@@ -536,17 +835,20 @@ class Mosaic:
     tile_url: str = ""
     tilejson_url: str = ""
     image_count: Optional[int] = None    # None until known
+    tags: List[str] = field(default_factory=list)
 
     @classmethod
     def from_api(cls, data: dict) -> "Mosaic":
         raster = data.get("rasterLayer") or {}
         summary = data.get("status_summary") or data.get("statusSummary") or {}
         count = summary.get("total", data.get("imagesCount", data.get("images_count")))
+        tags = data.get("tags")
         return cls(id=str(data.get("id", "")), name=data.get("name") or "",
                    image_count=int(_num(count)) if count is not None else None,
                    created=parse_datetime(data.get("created_at")), size_bytes=int(_num(data.get("sizeInBytes"))),
                    footprint_wkt=data.get("footprint") or "", tile_url=raster.get("tileUrl") or "",
-                   tilejson_url=raster.get("tileJsonUrl") or "")
+                   tilejson_url=raster.get("tileJsonUrl") or "",
+                   tags=[t for t in tags if isinstance(t, str) and t] if isinstance(tags, list) else [])
 
 
 @dataclass
@@ -561,6 +863,7 @@ class MosaicImage:
     size_bytes: int = 0
     pixel_size: Optional[float] = None
     footprint_wkt: str = ""
+    available_for_download: bool = True       # absent or null in the API's answer counts as true
 
     @classmethod
     def from_api(cls, data: dict) -> "MosaicImage":
@@ -572,4 +875,19 @@ class MosaicImage:
                    filename=data.get("filename") or "", preview_s=data.get("preview_url_s") or "",
                    preview_l=data.get("preview_url_l") or "", uploaded=parse_datetime(data.get("uploaded_at")),
                    size_bytes=int(_num(data.get("file_size"))),
-                   pixel_size=_num(pixel) if pixel is not None else None, footprint_wkt=data.get("footprint") or "")
+                   pixel_size=_num(pixel) if pixel is not None else None, footprint_wkt=data.get("footprint") or "",
+                   available_for_download=data.get("available_for_download") is None
+                   or bool(data.get("available_for_download")))
+
+
+@dataclass
+class ImageDownload:
+    """The answer of GET rasters/image/{id}/download: a presigned address of the original file."""
+    url: str = ""
+    filename: str = ""
+    expires_in: int = 0               # seconds
+
+    @classmethod
+    def from_api(cls, data: dict) -> "ImageDownload":
+        return cls(url=str(data.get("download_url") or ""), filename=str(data.get("filename") or ""),
+                   expires_in=int(_num(data.get("expires_in"))))
