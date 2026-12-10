@@ -26,8 +26,8 @@ from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QAction, QSlider, QToolBar, QToolButton  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QPalette  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget  # noqa: E402
-from qgis.core import (Qgis, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsRectangle, QgsSettings,  # noqa: E402
-                       QgsVectorLayer, QgsVectorTileLayer)
+from qgis.core import (Qgis, QgsApplication, QgsFeature, QgsGeometry, QgsPointXY, QgsProject,  # noqa: E402
+                       QgsRectangle, QgsSettings, QgsVectorLayer, QgsVectorTileLayer)
 
 from . import fixtures, mock_server  # noqa: E402
 from mapflow_next import config  # noqa: E402
@@ -229,7 +229,7 @@ def check_credentials_origin(iface, plugin, state, api_url):
         check("ok" in got and header(state.requests, "/user/status").startswith(expect_prefix),
               f"{label}: a redirect to a path of the API origin keeps the credentials ({got.get('error')})")
 
-    saved = (http.bearer, http.auth_config_id)
+    saved = (http.bearer, http.basic_token)
     try:
         run("API token", "Basic")
         token = "access-origin-check"
@@ -267,7 +267,7 @@ def check_credentials_origin(iface, plugin, state, api_url):
               and len(other.requests) == before_other,
               f"a redirect of a POST is an error and nothing is sent to the target ({[e.kind for e in errors]})")
     finally:
-        http.bearer, http.auth_config_id = saved
+        http.bearer, http.basic_token = saved
         http.unauthorized.disconnect(on_unauthorized)
         other_server.shutdown()
     check(not unauthorized, "no request of these checks ended the sign-in")
@@ -1299,7 +1299,7 @@ def check_forced_upgrade(iface, plugin, state, browser):
         check("5.0.0" in text and "4.0.0" in text and "Upgrade" in text, f"…its text names both versions ({text})")
         check(api_requests(mark) == [("GET", "/version")], f"no other request is sent ({api_requests(mark)})")
         check(not any(timers()), f"…and no poll or renewal timer runs ({timers()})")
-        check(session.settings.value("auth_method") == "token" and session.settings.value("auth_config_id"),
+        check(session.settings.value("auth_method") == "token" and auth.load_token(session.config),
               "the blocked sign-in is remembered for the next start")
         check(not told and len(iface.bar.ledger.unexpected()) == ledger_mark,
               f"nothing is reported as an error ({told})")
@@ -6462,9 +6462,12 @@ def main():
     bearer = [r[3].get("Authorization") for r in state.requests if r[1] == "/projects/default"][-1]
     check(bearer == "Bearer access-1", "API requests carry the access token")
     check(browse(back)[0] == 0, "the listener closes once the sign-in is done")
-    check(auth.load_refresh_token(session.config) == "refresh-1" and not settings.value("mapflow_next/refresh_token")
+    check(auth.load_refresh_token(session.config) == "refresh-1"
+          and settings.value(f"mapflow_next/{session.config.refresh_token_key}") == "refresh-1"
           and settings.value("mapflow_next/auth_method") == "browser",
-          "the sign-in is kept encrypted in the QGIS auth database, not in settings")
+          "the sign-in is kept in the plugin settings")
+    check(not QgsApplication.authManager().existsAuthSetting(f"mapflow_next/{session.config.env}/refresh_token"),
+          "…not in the QGIS authentication database, so QGIS never asks for its master password")
     check(session._refresh_timer.isActive() and session._refresh_timer.interval() == 240_000,
           "the access token is renewed a minute before it expires")
     session.refresh_sign_in()
@@ -6575,10 +6578,14 @@ def main():
     check(wait_until(lambda: session.state == "signed_in" and session.status is not None
                      and session.project is not None and len(session.projects) >= 2), "signs in with the API token")
     check(session.email == "me@example.com", "knows who is signed in")
-    check(session.settings.value("auth_config_id"), "keeps only an auth config id in settings")
-    check(not settings.value("mapflow_next/token"), "never stores the token in settings")
+    check(auth.load_token(session.config) == auth.normalize_token(mock_server.TOKEN),
+          "keeps the API token in the plugin settings")
+    saved_configs = QgsApplication.authManager().availableAuthMethodConfigs().values()
+    check(not session.settings.value("auth_config_id")
+          and not any(c.name().startswith("mapflow_next_token") for c in saved_configs),
+          "…not in the QGIS authentication database, so QGIS never asks for its master password")
     auth_header = [r[3].get("Authorization") for r in state.requests if r[1] == "/projects/default"][-1]
-    check(auth_header and auth_header.startswith("Basic "), "token goes through the QGIS auth database as Basic")
+    check(auth_header and auth_header.startswith("Basic "), "the token goes to the API as Basic")
     check(wait_until(lambda: len(processings.items) == 2), "lists the project's processings")
     check(content.credits.text() == "1,240", "header shows the credit balance")
     shot(content, "02-start", QSize(400, 880))
@@ -8525,7 +8532,8 @@ def main():
     # sign out
     menu_actions["Sign out"].triggered.emit(False)
     check(wait_until(lambda: content.stack.currentIndex() == 0, 3), "sign-out returns to the sign-in page")
-    check(not session.settings.value("auth_config_id"), "sign-out forgets the sign-in")
+    check(not auth.load_token(session.config) and not session.settings.value("auth_method"),
+          "sign-out forgets the sign-in")
 
     # dark theme renders too
     palette = QPalette()

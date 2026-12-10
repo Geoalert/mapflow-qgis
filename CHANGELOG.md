@@ -18,7 +18,7 @@
     - The scenario gallery's Custom models section shows the custom models connected to your account, ready to run
     - Storage on My imagery opens My data in Mapflow Web; Plugin guide opens the Mapflow Next guide
     - Zoom z17–z21 with the scenario's recommended zoom; pick one image from a My imagery collection, whose extent becomes the area
-    - Sign in with Mapflow in the browser and stay signed in across restarts; an API token as a fallback; both kept in the QGIS authentication database
+    - Sign in with Mapflow in the browser and stay signed in across restarts; an API token as a fallback; no QGIS master password or keychain prompt
     - Live cost estimate before every run; results load as styled GeoPackage layers or vector tiles
     - My imagery window: upload several GeoTIFFs at once from files or layers, or drag them in; create a collection, rename a collection (name and tags), download an original image, delete a collection or an image; collections are listed 50 at a time and searched on the server, by their name or by an image's file name
     - Run again on an image from the imagery search shows that image in the run form

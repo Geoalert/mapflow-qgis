@@ -412,8 +412,8 @@ def test_the_overrides_are_used_as_written(env, on):
 @pytest.mark.parametrize("env", ENVIRONMENTS)
 def test_the_saved_sign_in_is_the_same_for_both_domains(env):
     off, on = _load("", env=env), _load("true", env=env)
-    assert off.token_config_name == on.token_config_name == f"mapflow_next_token_{env}"
-    assert off.refresh_token_key == on.refresh_token_key == f"mapflow_next/{env}/refresh_token"
+    assert off.token_key == on.token_key == f"credentials/{env}/api_token"
+    assert off.refresh_token_key == on.refresh_token_key == f"credentials/{env}/refresh_token"
     assert off.redirect_uri == on.redirect_uri
 
 

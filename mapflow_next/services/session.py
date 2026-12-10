@@ -20,6 +20,7 @@ from ..core.guard import guarded
 SIGNED_OUT, SIGNING_IN, SIGNED_IN, UPGRADE_REQUIRED = "signed_out", "signing_in", "signed_in", "upgrade_required"
 BROWSER, TOKEN = "browser", "token"
 RETRY_REFRESH_MS = 30_000
+LEGACY_AUTH_CONFIG_ID = "auth_config_id"      # 4.0 prereleases: the id of the token's QGIS auth configuration
 
 
 class Session(QObject):
@@ -72,10 +73,14 @@ class Session(QObject):
                 self.refresh_sign_in()
                 return
         elif method == TOKEN:
-            config_id = self.settings.value("auth_config_id", "")
-            if config_id and config_id in auth._manager().configIds():
-                self._connect_token(config_id, silent=True)
+            token = auth.load_token(self.config)
+            if token:
+                self._connect_token(token, silent=True)
                 return
+        # 4.0 prereleases kept the API token in the QGIS authentication database. Reading it back would ask for the
+        # master password, which is what the plugin no longer does: that sign-in is dropped and the user signs in
+        # once more.
+        self.settings.remove(LEGACY_AUTH_CONFIG_ID)
         self._set_state(SIGNED_OUT)
 
     def sign_in_browser(self) -> None:
@@ -95,21 +100,20 @@ class Session(QObject):
 
     def sign_in_token(self, token: str) -> None:
         try:
-            config_id = auth.store_token(self.config, token)
-        except (ValueError, auth.AuthSetupError) as exc:
+            token = auth.store_token(self.config, token)
+        except ValueError as exc:
             self.error.emit(str(exc))
             return
-        self._connect_token(config_id)
+        self._connect_token(token)
 
     def sign_out(self) -> None:
         self._timer.stop()
         self.browser.cancel()
         self.http.abort_all()
-        if self.method == TOKEN:
-            auth.forget_token(self.http.auth_config_id)
+        auth.forget_token(self.config)
         auth.forget_refresh_token(self.config)
         self._clear_credentials()
-        for key in ("auth_config_id", "auth_method"):
+        for key in (LEGACY_AUTH_CONFIG_ID, "auth_method"):
             self.settings.remove(key)
         self.status, self.project, self.projects, self.method, self.email = None, None, [], None, ""
         self.default_project = None
@@ -131,11 +135,11 @@ class Session(QObject):
         self.expected_version = ""
         self.tokens = None
         self.http.bearer = None
-        self.http.auth_config_id = None
+        self.http.basic_token = None
 
-    def _connect_token(self, config_id: str, silent: bool = False) -> None:
+    def _connect_token(self, token: str, silent: bool = False) -> None:
         self._clear_credentials()
-        self.http.auth_config_id = config_id
+        self.http.basic_token = token
         self.method, self._silent = TOKEN, silent
         self._set_state(SIGNING_IN)
         self._start_account()
@@ -148,7 +152,7 @@ class Session(QObject):
             return                                   # cancelled or signed out meanwhile
         self._refreshing = False
         self.tokens = tokens
-        self.http.auth_config_id = None
+        self.http.basic_token = None
         self.http.bearer = tokens.access
         if tokens.refresh:
             auth.store_refresh_token(self.config, tokens.refresh)
@@ -212,15 +216,13 @@ class Session(QObject):
 
     def _remember_sign_in(self) -> None:
         self.settings.setValue("auth_method", self.method)
-        if self.method == TOKEN:
-            self.settings.setValue("auth_config_id", self.http.auth_config_id)
-        else:
-            self.settings.remove("auth_config_id")
+        self.settings.remove(LEGACY_AUTH_CONFIG_ID)
 
     def _signed_in(self, data: dict) -> None:
         data = data or {}
         user = data.get("user") or {}
-        self.email = user.get("email") or (auth.token_login(self.http.auth_config_id) if self.method == TOKEN else "")
+        token_login = auth.token_login(self.http.basic_token or "") if self.method == TOKEN else ""
+        self.email = user.get("email") or token_login
         self._remember_sign_in()
         default = Project.from_api(data, self.email)
         self.projects = [default]
@@ -242,7 +244,7 @@ class Session(QObject):
         self._set_state(SIGNED_OUT)
         if error.kind == "auth":
             if method == TOKEN:
-                auth.forget_token(self.settings.value("auth_config_id", ""))
+                auth.forget_token(self.config)
             else:
                 auth.forget_refresh_token(self.config)
         if not self._silent:
