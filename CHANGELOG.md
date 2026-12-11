@@ -1,4 +1,5 @@
 ## 4.1.0
+    - Released as the `mapflow` plugin on plugins.qgis.org: it replaces the 3.x Mapflow plugin. QGIS 3.28 or later; sign in again, and set the output folder again if you changed it
     - Multi-source processings: choose one imagery source for each source of a multi-source model; the processing card shows every source and each source's raster layer is added to the map
     - Change detection: the run form titles its images Before and After and says that Before is the earlier one; the gallery card of a model with several images has a "2 images" chip
     - A model the open project doesn't list is added to the project when you run it, as in Mapflow Web
