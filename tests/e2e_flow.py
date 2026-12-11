@@ -1296,7 +1296,9 @@ def check_forced_upgrade(iface, plugin, state, browser):
               "the dock shows the upgrade page")
         check(content.header.isHidden() and content.tabs.isHidden() and content.footer.isHidden(),
               "…and nothing else: no header, tabs or footer")
-        check("5.0.0" in text and "4.0.0" in text and "Upgrade" in text, f"…its text names both versions ({text})")
+        from mapflow_next.plugin import plugin_version
+        check("5.0.0" in text and plugin_version() in text and "Upgrade" in text,
+              f"…its text names both versions ({text})")
         check(api_requests(mark) == [("GET", "/version")], f"no other request is sent ({api_requests(mark)})")
         check(not any(timers()), f"…and no poll or renewal timer runs ({timers()})")
         check(session.settings.value("auth_method") == "token" and auth.load_token(session.config),
@@ -6394,15 +6396,20 @@ def main():
         plugin.updates_action.trigger()
         return iface.bar.messages[before][1] if len(iface.bar.messages) > before else ""
 
-    record["mapflow_next"] = {"version_available_stable": "4.1.0", "version_available_experimental": ""}
+    from mapflow_next.plugin import plugin_version
+    own = plugin_version()                       # the tests run on every release: newer is the next minor version
+    major, minor = (int(part) for part in own.split(".")[:2])
+    newer = f"{major}.{minor + 1}.0"
+    record["mapflow_next"] = {"version_available_stable": newer, "version_available_experimental": ""}
     text = check_updates()
     buttons = iface.bar.widgets[-1].findChildren(QPushButton) if iface.bar.widgets else []
-    check("4.1.0 is available" in text and "You have 4.0.0" in text and [b.text() for b in buttons] == ["Update…"],
+    check(f"{newer} is available" in text and f"You have {own}" in text
+          and [b.text() for b in buttons] == ["Update…"],
           f"a newer version in the repositories is announced with an Update button ({text})")
     buttons[0].click()
     check(upgrades_opened == [True], "Update… opens the Plugin Manager on the Upgradeable tab")
-    record["mapflow_next"] = {"version_available_stable": "4.0.0"}
-    check("is up to date (4.0.0)" in check_updates(), "the installed version is the newest: up to date")
+    record["mapflow_next"] = {"version_available_stable": own}
+    check(f"is up to date ({own})" in check_updates(), "the installed version is the newest: up to date")
     record.clear()
     allow[0] = False
     check("experimental" in check_updates(),
@@ -8020,7 +8027,8 @@ def main():
     one_image_run = state.processings[-1]["id"]
     extent_area = controller.draft.aoi.area_km2
     starts = [r for r in state.requests if r[1] == "/processings/v2" and r[0] == "POST"]
-    check(starts[-1][2]["meta"] == {"source-app": "qgis", "source": "my imagery", "version": "4.0.0"},
+    from mapflow_next.plugin import plugin_version
+    check(starts[-1][2]["meta"] == {"source-app": "qgis", "source": "my imagery", "version": plugin_version()},
           "processings carry the plugin's meta, as the current plugin sends it")
     content.go(2)
     content.imagery.show_tab(MINE)
