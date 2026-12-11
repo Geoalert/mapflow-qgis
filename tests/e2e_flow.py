@@ -6412,8 +6412,20 @@ def main():
     check(f"is up to date ({own})" in check_updates(), "the installed version is the newest: up to date")
     record.clear()
     allow[0] = False
-    check("experimental" in check_updates(),
-          "not listed while QGIS hides experimental plugins: says how to show them")
+    import mapflow_next.plugin as plugin_module
+    saved_experimental = plugin_module.is_experimental
+    plugin_module.is_experimental = lambda: True          # as a prerelease, whatever metadata.txt says now
+    try:
+        check("experimental" in check_updates(),
+              "an experimental build not listed while QGIS hides experimental plugins: says how to show them")
+    finally:
+        plugin_module.is_experimental = saved_experimental
+    plugin_module.is_experimental = lambda: False         # a stable build: hiding experimental plugins changes nothing
+    try:
+        check("isn't in your plugin repositories" in check_updates(),
+              "a stable build not listed: points to the releases page, whatever the experimental setting")
+    finally:
+        plugin_module.is_experimental = saved_experimental
     allow[0] = True
     text = check_updates()
     iface.bar.widgets[-1].findChildren(QPushButton)[0].click()

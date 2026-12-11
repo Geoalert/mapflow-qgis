@@ -16,7 +16,7 @@ about=A redesigned Mapflow plugin: one flow from what to map to results on the m
     Mapflow Next installs next to the 3.x Mapflow plugin. Settings are not carried over from it: sign in again, and set the output folder again if you changed it.
     Requires a Mapflow account (250 free credits to start): https://app.mapflow.ai
 version=4.1.0
-experimental=True
+experimental=False
 deprecated=False
 author=Geoalert
 email=hello@geoalert.io
