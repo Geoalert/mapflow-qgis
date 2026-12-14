@@ -72,7 +72,10 @@ class Controller(QObject):
         self.aoi_layer: Optional[QgsVectorLayer] = None
         self.aoi_selected_only = True
         self._searched_aoi: Optional[dict] = None       # the area (GeoJSON) the search results on the list are for
-        self._stale_search_shown = False                # the "area changed since this search" note is up
+        self._research_timer = QTimer(self)             # the search follows a change of area once it settles
+        self._research_timer.setSingleShot(True)
+        self._research_timer.setInterval(600)
+        self._research_timer.timeout.connect(self._search_again)
         self.provider_zoom: Dict[str, int] = {}
         self.tile_zoom: Dict[str, int] = {}              # the zoom chosen per QGIS tile layer id (not kept)
         self._watched_tiles: Dict[str, object] = {}      # tile layers whose name is watched, by id
@@ -859,6 +862,8 @@ class Controller(QObject):
         """An area layer chosen on the run form or on the catalog search: both share the area."""
         layer = QgsProject.instance().mapLayer(layer_id)
         if aoi_tools.is_polygon_layer(layer):
+            # The active layer too: QGIS's own Select Features tool then selects the area's polygons
+            self.iface.setActiveLayer(layer)
             self.set_aoi_layer(layer)
             self.refresh_run()
             self.render_imagery_area()
@@ -2295,29 +2300,38 @@ class Controller(QObject):
             page.set_area(" · ".join(parts), True)
         else:
             page.set_area("Choose a layer, or use the map view.", False)
-        self._flag_stale_search()
+        self._follow_area_in_search()
 
-    def _flag_stale_search(self) -> None:
-        """Results on the list that were found for another area (a polygon selected or unselected since, say)
-        say so, until the next search; back on the searched area, the note goes."""
-        page = self.content.imagery
-        searched = self._searched_aoi
-        stale = bool(self.imagery.results) and searched is not None and (
-            self.draft.aoi is None or self.draft.aoi.geometry != searched)
-        if stale and not self._stale_search_shown:
-            page.show_search_message("The area changed since this search: search again to match it.", "warn")
-        elif not stale and self._stale_search_shown:
-            page.show_search_message("")
-        self._stale_search_shown = stale
+    def _follow_area_in_search(self) -> None:
+        """A search on the list follows its area: when the area changes (polygons selected or unselected on the
+        area layer, another layer chosen), the same search runs again over the new area, once the selection
+        has settled (shift-clicking several polygons is one search, not one for each click)."""
+        aoi, searched = self.draft.aoi, self._searched_aoi
+        if aoi is None or searched is None or aoi.geometry == searched:
+            self._research_timer.stop()
+            return
+        self._research_timer.start()
+
+    @guarded
+    def _search_again(self) -> None:
+        aoi = self.draft.aoi
+        if aoi is None or self._searched_aoi is None or aoi.geometry == self._searched_aoi:
+            return
+        self._searching()
+        self._searched_aoi = aoi.geometry
+        if not self.imagery.search_area(aoi.geometry):
+            self.content.imagery.set_searching(False)
 
     @guarded
     def clear_search(self) -> None:
         """Forget the search results and take their footprints off the map. An image already chosen
         for the run stays chosen."""
         self.imagery.clear_results()
-        self._searched_aoi, self._stale_search_shown = None, False
+        self._searched_aoi = None
+        self._research_timer.stop()
         for layer in QgsProject.instance().mapLayersByName("Mapflow · search results"):
             QgsProject.instance().removeMapLayer(layer.id())
+        self.iface.mapCanvas().refresh()            # else the footprints stay drawn until the map moves
         self.footprints = None
         self._pictures = {}
         self.content.imagery.forget_thumbnails()
@@ -2331,7 +2345,7 @@ class Controller(QObject):
             return
         self._searching()
         self._searched_aoi = self.draft.aoi.geometry
-        self._stale_search_shown = False
+        self._research_timer.stop()
         self.imagery.search(self.draft.aoi.geometry, params["date_from"], params["date_to"], params["max_cloud"],
                             params["min_off_nadir"], params["max_off_nadir"], params["product_types"],
                             params.get("min_coverage"), bool(params.get("hide_unavailable")))
