@@ -71,6 +71,8 @@ class Controller(QObject):
         self.draft = RunDraft()
         self.aoi_layer: Optional[QgsVectorLayer] = None
         self.aoi_selected_only = True
+        self._searched_aoi: Optional[dict] = None       # the area (GeoJSON) the search results on the list are for
+        self._stale_search_shown = False                # the "area changed since this search" note is up
         self.provider_zoom: Dict[str, int] = {}
         self.tile_zoom: Dict[str, int] = {}              # the zoom chosen per QGIS tile layer id (not kept)
         self._watched_tiles: Dict[str, object] = {}      # tile layers whose name is watched, by id
@@ -964,25 +966,36 @@ class Controller(QObject):
     def _watch_layer(self, layer: Optional[QgsVectorLayer]) -> None:
         if self.aoi_layer is not None:
             try:
-                signals = (self.aoi_layer.selectionChanged, self.aoi_layer.editingStopped,
-                           self.aoi_layer.featuresDeleted, self.aoi_layer.featureAdded)
+                signals = ((self.aoi_layer.selectionChanged, self._selection_changed),
+                           (self.aoi_layer.editingStopped, self._layer_changed),
+                           (self.aoi_layer.featuresDeleted, self._layer_changed),
+                           (self.aoi_layer.featureAdded, self._layer_changed))
             except RuntimeError:                        # removed from the project and deleted
                 signals = ()
-            for signal in signals:
+            for signal, slot in signals:
                 try:
-                    signal.disconnect(self._layer_changed)
+                    signal.disconnect(slot)
                 except (TypeError, RuntimeError):
                     pass
         self.aoi_layer = layer
         self._aoi_layer_id = layer.id() if layer is not None else None
         if layer is not None:
-            for signal in (layer.selectionChanged, layer.editingStopped, layer.featuresDeleted, layer.featureAdded):
+            layer.selectionChanged.connect(self._selection_changed)
+            for signal in (layer.editingStopped, layer.featuresDeleted, layer.featureAdded):
                 signal.connect(self._layer_changed)
 
     @guarded
     def _layer_changed(self, *args) -> None:
         if self.aoi_layer is not None and self.aoi_layer.isEditable():
             return   # wait for the edit to be saved
+        self._area_changed()
+
+    @guarded
+    def _selection_changed(self, *args) -> None:
+        """A selection is not an edit: the area follows it also while the layer is being edited."""
+        self._area_changed()
+
+    def _area_changed(self) -> None:
         self.recompute_aoi()
         self.refresh_run()
         self.render_imagery_area()
@@ -2282,12 +2295,27 @@ class Controller(QObject):
             page.set_area(" · ".join(parts), True)
         else:
             page.set_area("Choose a layer, or use the map view.", False)
+        self._flag_stale_search()
+
+    def _flag_stale_search(self) -> None:
+        """Results on the list that were found for another area (a polygon selected or unselected since, say)
+        say so, until the next search; back on the searched area, the note goes."""
+        page = self.content.imagery
+        searched = self._searched_aoi
+        stale = bool(self.imagery.results) and searched is not None and (
+            self.draft.aoi is None or self.draft.aoi.geometry != searched)
+        if stale and not self._stale_search_shown:
+            page.show_search_message("The area changed since this search: search again to match it.", "warn")
+        elif not stale and self._stale_search_shown:
+            page.show_search_message("")
+        self._stale_search_shown = stale
 
     @guarded
     def clear_search(self) -> None:
         """Forget the search results and take their footprints off the map. An image already chosen
         for the run stays chosen."""
         self.imagery.clear_results()
+        self._searched_aoi, self._stale_search_shown = None, False
         for layer in QgsProject.instance().mapLayersByName("Mapflow · search results"):
             QgsProject.instance().removeMapLayer(layer.id())
         self.footprints = None
@@ -2302,6 +2330,8 @@ class Controller(QObject):
             self.content.imagery.show_search_message("Set an area first.", "warn")
             return
         self._searching()
+        self._searched_aoi = self.draft.aoi.geometry
+        self._stale_search_shown = False
         self.imagery.search(self.draft.aoi.geometry, params["date_from"], params["date_to"], params["max_cloud"],
                             params["min_off_nadir"], params["max_off_nadir"], params["product_types"],
                             params.get("min_coverage"), bool(params.get("hide_unavailable")))

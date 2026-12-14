@@ -7110,6 +7110,45 @@ def main():
     links_texts = [b.text() for b in imagery_page.findChildren(QPushButton)]
     check(any("Advanced imagery search in Mapflow Web" in t for t in links_texts),
           "the search links to Mapflow Web's advanced imagery search")
+
+    # a selection in the area's layer narrows the search to the selected polygons, as it does the run's area
+    blocks = QgsProject.instance().mapLayersByName("Blocks")[0]
+    blocks.removeSelection()
+    combo.setCurrentIndex(combo.findText("Blocks"))
+    combo.activated.emit(combo.findText("Blocks"))
+    asked = len(metas())
+    imagery_page.search_button.click()
+    check(wait_until(lambda: len(metas()) == asked + 1 and imagery_page.search_button.isEnabled(), 5)
+          and metas()[-1][2]["aoi"]["type"] == "MultiPolygon" and len(metas()[-1][2]["aoi"]["coordinates"]) == 2,
+          "with nothing selected, the search covers all of the layer's polygons")
+    check(not imagery_page.search_message.isVisible(), "…with no note about the area")
+    blocks.selectByIds([next(blocks.getFeatures()).id()])
+    check(wait_until(lambda: "1 polygon selected" in imagery_page.area_text.text(), 3),
+          f"Search shows the selection ({imagery_page.area_text.text()})")
+    check(imagery_page.search_message.isVisible() and "area changed" in imagery_page.search_message.text.text()
+          and plugin.services[3].results,
+          "results found for the whole layer say the area changed since, and stay on the list")
+    imagery_page.search_button.click()
+    check(wait_until(lambda: len(metas()) == asked + 2 and imagery_page.search_button.isEnabled(), 5)
+          and metas()[-1][2]["aoi"]["type"] == "Polygon",
+          f"with one polygon selected, the search sends only that polygon ({metas()[-1][2]['aoi']['type']})")
+    check(not imagery_page.search_message.isVisible(), "…and the note goes with the new search")
+    blocks.startEditing()
+    blocks.selectAll()
+    check(wait_until(lambda: "2 polygons selected" in imagery_page.area_text.text(), 3)
+          and imagery_page.search_message.isVisible(),
+          f"a selection made while the layer is being edited counts too ({imagery_page.area_text.text()})")
+    blocks.selectByIds([next(blocks.getFeatures()).id()])
+    check(wait_until(lambda: not imagery_page.search_message.isVisible(), 3),
+          "back on the searched polygon, the note goes")
+    blocks.rollBack()
+    blocks.removeSelection()
+    iface.setActiveLayer(blocks)
+    imagery_page.select_button.click()
+    check(controller.aoi_layer is blocks and controller.aoi_selected_only and not imagery_page.select_button.isHidden(),
+          "Search has Select, the run form's Select features: the area is the active layer's selection")
+    run.layerChosen.emit(layer.id())
+    controller.clear_search()
     state.catalog_many = True
     imagery_page.search_button.click()
     check(wait_until(lambda: len(plugin.services[3].results) == 50, 5) and imagery_page.more_button is not None
