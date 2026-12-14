@@ -118,6 +118,16 @@ class Imagery(QObject):
         self.api.search_catalog(request, lambda images, total: self._found(search_id, images, total),
                                 lambda error: self.searchFailed.emit(error.message))
 
+    def search_area(self, geometry: dict) -> bool:
+        """The last search again over another area (the selection on the area layer changed, say), with the
+        same filters. False when there is no search to repeat."""
+        if self._request is None:
+            return False
+        request = dict(self._request)
+        request["aoi"] = geometry
+        self._send(request)
+        return True
+
     def types_differ(self, product_types: Optional[List[str]]) -> bool:
         """There is a search to repeat, and it had other product types."""
         return self._request is not None and self._request.get("productTypes") != (product_types or None)

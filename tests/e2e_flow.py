@@ -6412,8 +6412,20 @@ def main():
     check(f"is up to date ({own})" in check_updates(), "the installed version is the newest: up to date")
     record.clear()
     allow[0] = False
-    check("experimental" in check_updates(),
-          "not listed while QGIS hides experimental plugins: says how to show them")
+    import mapflow_next.plugin as plugin_module
+    saved_experimental = plugin_module.is_experimental
+    plugin_module.is_experimental = lambda: True          # as a prerelease, whatever metadata.txt says now
+    try:
+        check("experimental" in check_updates(),
+              "an experimental build not listed while QGIS hides experimental plugins: says how to show them")
+    finally:
+        plugin_module.is_experimental = saved_experimental
+    plugin_module.is_experimental = lambda: False         # a stable build: hiding experimental plugins changes nothing
+    try:
+        check("isn't in your plugin repositories" in check_updates(),
+              "a stable build not listed: points to the releases page, whatever the experimental setting")
+    finally:
+        plugin_module.is_experimental = saved_experimental
     allow[0] = True
     text = check_updates()
     iface.bar.widgets[-1].findChildren(QPushButton)[0].click()
@@ -7098,6 +7110,60 @@ def main():
     links_texts = [b.text() for b in imagery_page.findChildren(QPushButton)]
     check(any("Advanced imagery search in Mapflow Web" in t for t in links_texts),
           "the search links to Mapflow Web's advanced imagery search")
+
+    # a selection in the area's layer narrows the search to the selected polygons, as it does the run's area
+    blocks = QgsProject.instance().mapLayersByName("Blocks")[0]
+    blocks.removeSelection()
+    iface.setActiveLayer(layer)
+    combo.setCurrentIndex(combo.findText("Blocks"))
+    combo.activated.emit(combo.findText("Blocks"))
+    check(iface.activeLayer() is blocks,
+          "a layer chosen as the area becomes QGIS's active layer, so QGIS's Select Features tool selects in it")
+    asked = len(metas())
+    imagery_page.search_button.click()
+    check(wait_until(lambda: len(metas()) == asked + 1 and imagery_page.search_button.isEnabled(), 5)
+          and metas()[-1][2]["aoi"]["type"] == "MultiPolygon" and len(metas()[-1][2]["aoi"]["coordinates"]) == 2,
+          "with nothing selected, the search covers all of the layer's polygons")
+    first = next(blocks.getFeatures()).id()
+    blocks.selectByIds([first])
+    blocks.selectByIds([f.id() for f in blocks.getFeatures()])
+    blocks.selectByIds([first])
+    check(wait_until(lambda: "1 polygon selected" in imagery_page.area_text.text(), 3),
+          f"Search shows the selection ({imagery_page.area_text.text()})")
+    check(wait_until(lambda: len(metas()) == asked + 2 and imagery_page.search_button.isEnabled(), 5)
+          and metas()[-1][2]["aoi"]["type"] == "Polygon"
+          and metas()[-1][2]["maxCloudCover"] == metas()[-2][2]["maxCloudCover"],
+          f"a change of selection runs the search again over the selected polygon only, with the same filters, "
+          f"once the selection settles ({len(metas()) - asked} searches)")
+    wait_until(lambda: False, 1)
+    check(len(metas()) == asked + 2, "…and only once for three quick changes of selection")
+    blocks.startEditing()
+    blocks.selectAll()
+    check(wait_until(lambda: "2 polygons selected" in imagery_page.area_text.text(), 3)
+          and wait_until(lambda: len(metas()) == asked + 3, 5) and metas()[-1][2]["aoi"]["type"] == "MultiPolygon",
+          f"a selection made while the layer is being edited counts too ({imagery_page.area_text.text()})")
+    blocks.rollBack()
+    blocks.removeSelection()
+    wait_until(lambda: len(metas()) == asked + 4 and imagery_page.search_button.isEnabled(), 5)
+    iface.setActiveLayer(blocks)
+    imagery_page.select_button.click()
+    check(controller.aoi_layer is blocks and controller.aoi_selected_only and not imagery_page.select_button.isHidden(),
+          "Search has Select, the run form's Select features: the area is the active layer's selection")
+    refreshed = []
+    canvas_refresh = iface.canvas.refresh
+    iface.canvas.refresh = lambda: (refreshed.append(1), canvas_refresh())
+    controller.clear_search()
+    iface.canvas.refresh = canvas_refresh
+    check(not QgsProject.instance().mapLayersByName("Mapflow · search results")
+          and wait_until(lambda: bool(refreshed), 3),
+          "Clear takes the footprints layer away and redraws the map, so no footprint stays drawn")
+    asked = len(metas())
+    blocks.selectByIds([first])
+    wait_until(lambda: False, 1)
+    check(len(metas()) == asked, "after Clear, a change of selection searches nothing")
+    blocks.removeSelection()
+    run.layerChosen.emit(layer.id())
+    controller.clear_search()
     state.catalog_many = True
     imagery_page.search_button.click()
     check(wait_until(lambda: len(plugin.services[3].results) == 50, 5) and imagery_page.more_button is not None

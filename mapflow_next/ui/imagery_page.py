@@ -42,7 +42,7 @@ class ImageryPage(QWidget):
     mosaicSortChanged = pyqtSignal(str)       # the key of the order chosen (core.sorting.MOSAIC_SORTS)
     uploadRequested = pyqtSignal()
     layerUploadRequested = pyqtSignal(list)   # GeoTIFF layers of the project, by layer id
-    areaAction = pyqtSignal(str)              # draw | extent: the same actions as the run form's
+    areaAction = pyqtSignal(str)              # draw | selected | extent: the same actions as the run form's
     layerChosen = pyqtSignal(str)
     clearRequested = pyqtSignal()
 
@@ -107,19 +107,23 @@ class ImageryPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         form = Card(spacing=10)
-        area_row = QHBoxLayout()
-        area_row.addWidget(label("Area", "label"))
-        area_row.addStretch(1)
+        form.add(label("Area", "label"))
+        area_row = QHBoxLayout()             # under the layer drop-down: three buttons don't fit beside the title
+        area_row.setSpacing(4)
         self.draw_button = button("Draw", "ghost", "pen")
         self.draw_button.setToolTip("Draw a polygon on the map: click corners, double-click to finish")
         self.draw_button.clicked.connect(guarded(lambda *_: self.areaAction.emit("draw")))
-        self.extent_button = button("Use map view", "ghost", "maximize")
+        self.select_button = button("Select", "ghost", "pointer")
+        self.select_button.setToolTip("Select features on the map: the search covers only the selected polygons "
+                                      "(all of the layer's polygons while none is selected)")
+        self.select_button.clicked.connect(guarded(lambda *_: self.areaAction.emit("selected")))
+        self.extent_button = button("Map view", "ghost", "maximize")
         self.extent_button.clicked.connect(guarded(lambda *_: self.areaAction.emit("extent")))
-        for item in (self.draw_button, self.extent_button):
+        for item in (self.draw_button, self.select_button, self.extent_button):
             item.setProperty("compact", True)
             item.setIconSize(QSize(13, 13))
             area_row.addWidget(item)
-        form.add(area_row)
+        area_row.addStretch(1)
         # The same area as the run form: choosing a layer here sets it there too
         self.layer_combo = Combo(form)
         self.layer_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -128,6 +132,7 @@ class ImageryPage(QWidget):
         self.layer_combo.activated.connect(self._layer_activated)
         self._layer_ids: List[str] = []
         form.add(self.layer_combo)
+        form.add(area_row)
         self.area_text = label("Set an area on Start, or use the map view.", "meta")
         form.add(self.area_text)
 

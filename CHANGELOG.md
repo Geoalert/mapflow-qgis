@@ -1,4 +1,5 @@
 ## 4.1.0
+    - Released as the `mapflow` plugin on plugins.qgis.org: it replaces the 3.x Mapflow plugin. QGIS 3.28 or later; sign in again, and set the output folder again if you changed it
     - Multi-source processings: choose one imagery source for each source of a multi-source model; the processing card shows every source and each source's raster layer is added to the map
     - Change detection: the run form titles its images Before and After and says that Before is the earlier one; the gallery card of a model with several images has a "2 images" chip
     - A model the open project doesn't list is added to the project when you run it, as in Mapflow Web
@@ -11,6 +12,8 @@
     - Sign-in no longer asks for the QGIS master password or keychain access: the sign-in is kept in the plugin's settings. A sign-in saved by 4.0 asks you to sign in once more
     - macOS: the Projects window stays in front of the QGIS window
     - SkyWatch images named by their satellite (Spot, Pléiades, Pléiades Neo) are ordered through the SkyWatch provider of your plan
+    - Imagery search: with polygons selected on the area layer, the search covers only those (all of them while none is selected), as processing does; a Select button on Search the catalog, and a change of selection runs the same search again once it settles
+    - Clear takes the search footprints off the map at once, not after the map moves
 
 ## 4.0.0
     - A new plugin, Mapflow Next, replaces the 3.x code base in this repository. It is built around one flow: model, area, imagery, processing, results
