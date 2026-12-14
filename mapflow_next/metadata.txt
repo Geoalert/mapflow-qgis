@@ -40,6 +40,8 @@ changelog=
     - No QGIS master password or keychain prompt at sign-in (sign in once more after updating)
     - macOS: the Projects window stays in front of QGIS
     - SkyWatch Spot and Pléiades images ordered through your plan's SkyWatch provider
+    - Imagery search covers only the selected polygons of the area layer, and runs again when the selection changes
+    - Clear takes the search footprints off the map at once
     4.0.0
     - Runs in QGIS 3.28 and later and in QGIS 4 (Qt 6)
     - Settings of the 3.x Mapflow plugin are not carried over
