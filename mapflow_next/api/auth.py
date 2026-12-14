@@ -1,49 +1,26 @@
-"""Credentials live in the QGIS authentication database, never in plain settings.
+"""Credentials live in the plugin's own QGIS settings, per environment, never in the QGIS authentication database.
 
-- API token: a Basic auth config, applied to requests by QGIS.
-- Browser sign-in: the refresh token, kept as an encrypted auth setting so the sign-in survives a
-  QGIS restart. Access tokens stay in memory.
+The authentication database asks for its master password (or the system keychain) the first time a secret is
+written or read in a QGIS session, which made every sign-in, and every start of QGIS, stop on a password prompt.
+The plugin keeps its two secrets in its settings instead, as the 3.x plugin did:
+
+- API token: the token itself; requests carry it as `Authorization: Basic <token>`.
+- Browser sign-in: the refresh token, so the sign-in survives a QGIS restart. Access tokens stay in memory.
+
+Signing out removes them. Neither is ever logged.
 """
 from __future__ import annotations
 
 import base64
 import binascii
-from typing import Optional, Tuple
-
-from qgis.core import QgsApplication, QgsAuthMethodConfig
+from typing import Tuple
 
 from ..config import Config
+from ..settings import Settings
 
 
-class AuthSetupError(Exception):
-    pass
-
-
-def _manager():
-    return QgsApplication.authManager()
-
-
-def _ok(result) -> bool:
-    """PyQGIS returns (bool, config) for in/out arguments; tolerate a bare bool too."""
-    return bool(result[0] if isinstance(result, tuple) else result)
-
-
-def find_config(name: str) -> Optional[str]:
-    manager = _manager()
-    for config_id in manager.configIds():
-        config = QgsAuthMethodConfig()
-        manager.loadAuthenticationConfig(config_id, config)
-        if config.name() == name:
-            return config_id
-    return None
-
-
-def _ensure_master_password() -> None:
-    manager = _manager()
-    if manager.isDisabled():
-        raise AuthSetupError("The QGIS authentication system is disabled: " + manager.disabledMessage())
-    if not manager.setMasterPassword(True):
-        raise AuthSetupError("QGIS needs its master password to keep your Mapflow sign-in secure.")
+def _settings() -> Settings:
+    return Settings()
 
 
 def decode_token(token: str) -> Tuple[str, str]:
@@ -61,60 +38,46 @@ def decode_token(token: str) -> Tuple[str, str]:
     return login, password
 
 
-def store_token(config: Config, token: str) -> str:
-    """Save the token as a Basic auth config (replacing an older one). Returns its id."""
+def normalize_token(token: str) -> str:
+    """The token as it goes into the `Authorization: Basic` header: without a `Basic ` prefix, padded."""
     login, password = decode_token(token)
-    _ensure_master_password()
-    manager = _manager()
-    existing = find_config(config.token_config_name)
-    method = QgsAuthMethodConfig()
-    if existing:
-        manager.loadAuthenticationConfig(existing, method, True)
-    method.setName(config.token_config_name)
-    method.setMethod("Basic")
-    method.setConfig("username", login)
-    method.setConfig("password", password)
-    method.setConfig("realm", "")
-    if existing:
-        ok = manager.updateAuthenticationConfig(method)
-    else:
-        ok = _ok(manager.storeAuthenticationConfig(method))
-    if not ok:
-        raise AuthSetupError("Could not save the token in the QGIS authentication database.")
-    return method.id()
+    return base64.b64encode(f"{login}:{password}".encode("utf-8")).decode("ascii")
 
 
-def token_login(config_id: str) -> str:
-    method = QgsAuthMethodConfig()
-    _manager().loadAuthenticationConfig(config_id, method, True)
-    return method.config("username", "")
+def token_login(token: str) -> str:
+    """The login inside a token, or "" when there is none."""
+    try:
+        return decode_token(token)[0]
+    except ValueError:
+        return ""
 
 
-def forget_token(config_id: Optional[str]) -> None:
+def store_token(config: Config, token: str) -> str:
+    """Keep the API token for next time (replacing an older one). Returns it normalized. ValueError when it is
+    not a Mapflow API token."""
+    token = normalize_token(token)
+    _settings().setValue(config.token_key, token)
+    return token
+
+
+def load_token(config: Config) -> str:
+    return str(_settings().value(config.token_key, "") or "")
+
+
+def forget_token(config: Config) -> None:
     """Sign out of a token sign-in: delete the stored API token."""
-    if config_id:
-        _manager().removeAuthenticationConfig(config_id)
+    _settings().remove(config.token_key)
 
 
 def store_refresh_token(config: Config, token: str) -> bool:
-    """Keep the browser sign-in for next time (encrypted). Best effort: without the master password
-    the sign-in still works, it just doesn't survive a restart."""
-    manager = _manager()
-    try:
-        _ensure_master_password()
-    except AuthSetupError:
-        return False
-    return bool(manager.storeAuthSetting(config.refresh_token_key, token, True))
+    """Keep the browser sign-in for next time."""
+    _settings().setValue(config.refresh_token_key, token)
+    return True
 
 
 def load_refresh_token(config: Config) -> str:
-    manager = _manager()
-    if manager.isDisabled() or not manager.existsAuthSetting(config.refresh_token_key):
-        return ""
-    return manager.authSetting(config.refresh_token_key, "", True) or ""
+    return str(_settings().value(config.refresh_token_key, "") or "")
 
 
 def forget_refresh_token(config: Config) -> None:
-    manager = _manager()
-    if not manager.isDisabled() and manager.existsAuthSetting(config.refresh_token_key):
-        manager.removeAuthSetting(config.refresh_token_key)
+    _settings().remove(config.refresh_token_key)

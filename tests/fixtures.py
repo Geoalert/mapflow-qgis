@@ -24,6 +24,16 @@ FOREST = {"id": "wd-forest", "name": "🌲 Forest and trees", "description": "",
 ROADS = {"id": "wd-roads", "name": "🚗 Roads", "pricePerSqKm": 5, "blocks": []}
 MULTI = {"id": "wd-multi", "name": "[multi] Buildings + Roads + Forest", "pricePerSqKm": 23,
          "blocks": [block("all", "All", 0, False)]}
+# Models with several imagery sources (docs/multi-source-processing.md § 1): `sources` lists index and label
+TWO_SOURCES = {"id": "wd-change", "name": "🔀 Change detection", "pricePerSqKm": 30,
+               "blocks": [block("change", "Change", 0, False)],
+               "sources": [{"index": 0, "label": "before"}, {"index": 1, "label": "after"}]}
+TWO_SOURCES_NO_LABELS = {"id": "wd-pair", "name": "Pair", "pricePerSqKm": 20,
+                         "blocks": [block("pair", "Pair", 0, False)],
+                         "sources": [{"index": 0, "label": None}, {"index": 1, "label": None}]}
+THREE_SOURCES = {"id": "wd-triple", "name": "Triple", "pricePerSqKm": 40,
+                 "blocks": [block("triple", "Triple", 0, False)],
+                 "sources": [{"index": 0, "label": None}, {"index": 1, "label": "middle"}, {"index": 2, "label": None}]}
 OPEN_DATA = {"id": "wd-open", "name": "Download Open Data", "pricePerSqKm": 1,
              "blocks": [block("osm", "OSM", 0, False)]}
 
@@ -35,6 +45,21 @@ ARCGIS = {"id": "dp-2", "name": "arcgis", "displayName": "ArcGIS World Imagery",
           "price": [{"zoom": 18, "priceSqKm": 2.1309329194574795}, {"zoom": 19, "priceSqKm": 8.523731677829918}]}
 
 # The options' descriptions come here, in models[].blocks[]: the project's workflowDefs have them empty
+# Models made for an account, as /user/status lists them since it marks each model's `kind` (the shape of the
+# production answer of December 2026: a "[custom]" tag in the name, the display name may differ, the zoom range in
+# `requirements`)
+CUSTOM_SOLAR = {"id": "wd-custom-solar", "name": "[custom] Solar farms", "displayName": "[custom] Solar farms v2",
+                "description": "Solar farm outlines (a test model)", "kind": "custom",
+                "created": "2026-10-02T09:00:00Z", "pricePerSqKm": 12,
+                "blocks": [block("segmentation", "", 0, False), block("simplification", "Simplification", 0, True)],
+                "requirements": {"version": 1, "sources": {
+                    "xyz": {"recommended": {"min_zoom": 19, "max_zoom": 20}, "required": {"min_zoom": 18}}}}}
+CUSTOM_ROOFS = {"id": "wd-custom-roofs", "name": "[custom] Roofs test site", "description": "", "kind": "custom",
+                "created": "2026-11-20T09:00:00Z", "pricePerSqKm": 0,
+                "blocks": [block("segmentation", "", 59, False)]}
+LAB_POOLS = {"id": "wd-lab-pools", "name": "Swimming pools", "description": "Custom model: swimming pools.",
+             "kind": "lab", "pricePerSqKm": 10, "blocks": []}
+
 STATUS = {"billingType": "CREDITS", "remainingCredits": 1240, "remainingArea": 0, "dataProviders": [MAPBOX, ARCGIS],
           "searchDataProviders": [{"name": "maxar"}], "reviewWorkflowEnabled": False, "maxAoisPerProcessing": 10,
           "models": [BUILDINGS, FOREST, ROADS]}

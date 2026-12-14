@@ -272,12 +272,18 @@ class DockContent(QWidget):
         self.credits.setVisible(bool(text))
 
     def set_project(self, current: Optional[Project]) -> None:
-        name = current.name if current else "Loading…"
+        name = current.title if current else "Loading…"
         self.project_button.set_full_text(name)
         shared = bool(current and current.shared)
-        self.project_button.setIcon(icons.icon("users" if shared else "folder", tokens()["ink"], 15))
-        self.project_button.setToolTip(f"Project: {name}{' (shared)' if shared else ''}. Click to switch, "
-                                       "find or pin projects")
+        home = bool(current and current.is_default)
+        self.project_button.setIcon(icons.icon("home" if home else "users" if shared else "folder",
+                                               tokens()["ink"], 15))
+        if home:
+            self.project_button.setToolTip("Home: processings that are in no project. Click to switch to a "
+                                           "project, or to find or pin one")
+        else:
+            self.project_button.setToolTip(f"Project: {name}{' (shared)' if shared else ''}. Click to switch, "
+                                           "find or pin projects")
 
     # ---------- tabs ----------
 

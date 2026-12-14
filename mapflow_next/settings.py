@@ -1,4 +1,5 @@
-"""Plugin settings in the QGIS profile, under the `mapflow_next/` group. Credentials are never stored here."""
+"""Plugin settings in the QGIS profile, under the `mapflow_next/` group. The saved sign-in is kept here too, under
+`credentials/` (see `api/auth.py`)."""
 from __future__ import annotations
 
 from pathlib import Path

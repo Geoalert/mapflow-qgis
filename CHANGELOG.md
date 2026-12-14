@@ -1,3 +1,17 @@
+## 4.1.0
+    - Multi-source processings: choose one imagery source for each source of a multi-source model; the processing card shows every source and each source's raster layer is added to the map
+    - Change detection: the run form titles its images Before and After and says that Before is the earlier one; the gallery card of a model with several images has a "2 images" chip
+    - A model the open project doesn't list is added to the project when you run it, as in Mapflow Web
+    - Projects and processings are listed newest first; a Sort button lists them oldest first or by name, and projects also by their last update
+    - Move a processing to another project from its ⋯ menu
+    - The default project is shown as Home, as in Mapflow Web: processings in no project, first in the Projects window and in Move
+    - My imagery tab: Find by name, and a Sort button (newest or oldest first, by name, largest first)
+    - The scenario gallery's Custom models section shows the custom models connected to your account, ready to run
+    - Storage on My imagery opens My data in Mapflow Web; Plugin guide opens the Mapflow Next guide
+    - Sign-in no longer asks for the QGIS master password or keychain access: the sign-in is kept in the plugin's settings. A sign-in saved by 4.0 asks you to sign in once more
+    - macOS: the Projects window stays in front of the QGIS window
+    - SkyWatch images named by their satellite (Spot, Pléiades, Pléiades Neo) are ordered through the SkyWatch provider of your plan
+
 ## 4.0.0
     - A new plugin, Mapflow Next, replaces the 3.x code base in this repository. It is built around one flow: model, area, imagery, processing, results
     - Runs in QGIS 3.28 and later and in QGIS 4 (Qt 6)

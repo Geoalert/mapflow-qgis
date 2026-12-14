@@ -11,7 +11,7 @@ from qgis.PyQt.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit, QP
 from ..config import Links
 from ..core import formatting
 from ..core.models import Processing
-from ..core.scenarios import Catalogue, Scenario
+from ..core.scenarios import Catalogue, Scenario, plain
 from . import icons
 from .theme import tokens
 from .widgets import (Card, ElidedLabel, ImageTile, Pill, button, clear_layout, event_pos, label, link, placeholder,
@@ -24,14 +24,6 @@ def scenario_pixmap(catalogue: Catalogue, scenario: Scenario, width: int = 170, 
     if path and path.exists():
         return QPixmap(str(path))
     return placeholder(scenario.icon or ("search" if scenario.imagery_hint == "search" else "image"), width, height)
-
-
-def plain(text: str) -> str:
-    """A label without the leading emoji the API puts on model names."""
-    text = (text or "").strip()
-    while text and not text[0].isalnum() and text[0] not in "[(":
-        text = text[1:].lstrip()
-    return text
 
 
 def status_pill(processing: Processing, in_map: bool) -> tuple:

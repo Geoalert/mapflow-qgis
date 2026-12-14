@@ -161,3 +161,6 @@ test-results/
 /mapflow_next-*.zip
 /mapflow_next/mapflow_next
 mapflow-next-*
+
+# Claude working files (never commit)
+Claude outputs/

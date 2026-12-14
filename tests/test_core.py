@@ -229,6 +229,35 @@ def test_issues_carry_ways_out():
     assert not [i for i in draft.issues(project, big) if i.code == MIN_ORDER]
 
 
+@pytest.mark.parametrize("plan, ordered_from, in_plan", [
+    (["skywatch"], "skywatch", True),
+    (["skywatch_spot"], "skywatch_spot", True),
+    (["skywatch", "skywatch_spot"], "skywatch_spot", True),
+    (["maxar"], "skywatch_spot", False),
+])
+def test_a_skywatch_image_is_ordered_from_a_provider_of_the_plan(plan, ordered_from, in_plan):
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": name} for name in plan]))
+    draft = _draft()
+    draft.imagery = ImageryChoice.from_catalog("img-9", "skywatch_spot", 18, "Skywatch Spot scene", status=status)
+    assert draft.imagery.catalog_provider == ordered_from
+    assert draft.imagery.source_params()["imagerySearch"]["dataProvider"] == ordered_from
+    issues = draft.issues(Project.from_api(PROJECT, "me@example.com"), status)
+    assert (not [i for i in issues if i.field == "account"]) == in_plan
+
+
+def test_the_generic_skywatch_provider_brings_its_name_and_smallest_order():
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": "skywatch", "minAreaSqKm": 25}]))
+    draft = _draft()
+    draft.imagery = ImageryChoice.from_catalog("img-9", "skywatch_pleiades_neo", 18, "Scene", status=status)
+    assert draft.min_order(status) == (25, "Skywatch")
+
+
+def test_only_skywatch_satellites_fall_back_to_the_generic_provider():
+    status = UserStatus.from_api(dict(STATUS, searchDataProviders=[{"name": "skywatch"}]))
+    image = ImageryChoice.from_catalog("img-9", "orbview", 18, "Orbview scene", status=status)
+    assert image.catalog_provider == "orbview"
+
+
 def test_ratings_are_read_from_processings():
     rated = dict(processing_json("p", "OK", 100), rating={"rating": 4, "feedback": "ok"})
     assert Processing.from_api(rated).rating == 4
@@ -364,7 +393,7 @@ def test_every_address_of_each_environment_carries_the_domain(env, domain):
     assert links.projects == f"https://app.{domain}/en/projects"
     assert links.team == f"https://app.{domain}/en/team"
     assert links.pricing == f"https://{domain}/pricing"
-    assert links.docs == f"https://docs.{domain}/api/qgis_mapflow.html"
+    assert links.docs == f"https://docs.{domain}/api/qgis_mapflow_next.html"
     assert links.terms == f"https://{domain}/terms-of-use-en.pdf"
     assert links.models_docs == f"https://docs.{domain}/userguides/pipelines.html"
     assert links.custom_models == f"https://{domain}/custom-models"
@@ -379,7 +408,7 @@ def test_the_default_links_are_the_addresses_the_plugin_always_had():
         "https://app.mapflow.ai/account/api", "https://app.mapflow.ai", "https://app.mapflow.ai/en/projects",
         "https://app.mapflow.ai/en/team")
     assert (links.docs, links.terms, links.models_docs, links.custom_models) == (
-        "https://docs.mapflow.ai/api/qgis_mapflow.html", "https://mapflow.ai/terms-of-use-en.pdf",
+        "https://docs.mapflow.ai/api/qgis_mapflow_next.html", "https://mapflow.ai/terms-of-use-en.pdf",
         "https://docs.mapflow.ai/userguides/pipelines.html", "https://mapflow.ai/custom-models")
     assert Config("production", "s").signed_in_url == "https://app.mapflow.ai"
     assert Config("production", "s").links == links
@@ -412,8 +441,8 @@ def test_the_overrides_are_used_as_written(env, on):
 @pytest.mark.parametrize("env", ENVIRONMENTS)
 def test_the_saved_sign_in_is_the_same_for_both_domains(env):
     off, on = _load("", env=env), _load("true", env=env)
-    assert off.token_config_name == on.token_config_name == f"mapflow_next_token_{env}"
-    assert off.refresh_token_key == on.refresh_token_key == f"mapflow_next/{env}/refresh_token"
+    assert off.token_key == on.token_key == f"credentials/{env}/api_token"
+    assert off.refresh_token_key == on.refresh_token_key == f"credentials/{env}/refresh_token"
     assert off.redirect_uri == on.redirect_uri
 
 
@@ -1367,14 +1396,14 @@ def test_an_empty_list_text_comes_only_after_a_successful_answer():
 
 def test_project_gone_text_says_what_opened():
     from mapflow_next.core.failures import project_gone_text
-    assert "Roads" in project_gone_text("Roads", True) and "default" in project_gone_text("Roads", True)
+    assert "Roads" in project_gone_text("Roads", True) and "Home is open" in project_gone_text("Roads", True)
     assert "no other project" in project_gone_text("Roads", False)
     assert project_gone_text("", True).startswith("The project")
 
 
 def test_project_deleted_text_names_the_project_and_what_opened():
     from mapflow_next.core.failures import project_deleted_text
-    assert project_deleted_text("Roads", True) == "Project “Roads” is deleted. The default project is open instead."
+    assert project_deleted_text("Roads", True) == "Project “Roads” is deleted. Home is open instead."
     assert "no other project to open" in project_deleted_text("Roads", False)
     assert project_deleted_text("Roads", None) == "Project “Roads” is deleted."
     assert project_deleted_text("", True).startswith("The project")
@@ -2751,3 +2780,550 @@ def test_search_area_text_reads_the_too_large_refusal():
         "The area is too large to search here: 1.50 km², the limit is 1.00 km².")
     for other in ("", "Invalid value for: body", "Bad gateway"):
         assert search_area_text(other) is None
+
+
+# ---------- sort orders (spec/002_A, spec/002_B § Plugin behaviour) ----------
+
+def test_both_lists_are_newest_first_by_default_and_each_order_is_a_request_body():
+    from mapflow_next.core.sorting import DEFAULT_SORT, PROCESSING_SORTS, PROJECT_SORTS, find
+    for orders in (PROJECT_SORTS, PROCESSING_SORTS):
+        assert orders[0].key == DEFAULT_SORT
+        assert orders[0].body == {"sortBy": "CREATED", "sortOrder": "DESC"}
+        assert find(orders, None) is orders[0] and find(orders, "no such order") is orders[0]
+        assert len({o.key for o in orders}) == len(orders)
+    assert find(PROJECT_SORTS, "updated").body == {"sortBy": "UPDATED", "sortOrder": "DESC"}
+    assert find(PROJECT_SORTS, "name").body == {"sortBy": "NAME", "sortOrder": "ASC"}
+    assert find(PROCESSING_SORTS, "oldest").body == {"sortBy": "CREATED", "sortOrder": "ASC"}
+
+
+def test_pinned_projects_take_the_order_of_the_list():
+    from datetime import datetime, timezone
+    from mapflow_next.core.sorting import PROJECT_SORTS, arrange, find
+
+    def at(day):
+        return datetime(2026, 11, day, tzinfo=timezone.utc)
+    rows = [("b", at(2), at(9)), ("A", at(5), None), ("c", None, at(1)), ("d", at(1), at(3))]
+
+    def order(key):
+        return [r[0] for r in arrange(rows, find(PROJECT_SORTS, key), lambda r: r[1], lambda r: r[2],
+                                      lambda r: r[0])]
+    assert order("newest") == ["A", "b", "d", "c"]          # no date: last, either way
+    assert order("oldest") == ["d", "b", "A", "c"]
+    assert order("updated") == ["b", "d", "c", "A"]
+    assert order("name") == ["A", "b", "c", "d"]
+
+
+def test_a_refreshed_page_keeps_the_rows_below_it_in_any_order():
+    from mapflow_next.services.processings import _merge
+    shown = [Processing.from_api(processing_json(f"p{n}", "OK", 100, name=f"P{n}")) for n in range(5)]
+    fresh = [Processing.from_api(processing_json(f"p{n}", "OK", 100, name=f"P{n}")) for n in (0, 2)]
+    # Not newest first: the rows past the page's length stay, whatever their dates
+    assert [p.id for p in _merge(fresh, shown, complete=False, newest_first=False)] == ["p0", "p2", "p3", "p4"]
+    assert [p.id for p in _merge(fresh, shown, complete=True, newest_first=False)] == ["p0", "p2"]
+
+
+# ---------- custom models of the account (kind: custom in /user/status) ----------
+
+def test_the_run_form_offers_every_model_of_the_status_the_project_does_not_list():
+    from mapflow_next.core.models import Model, is_linked, offered_models
+    from .fixtures import BUILDINGS, CUSTOM_SOLAR, LAB_POOLS
+    default = dict(LAB_POOLS, id="wd-two-sources", name="Two images", kind="default")
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS, default]))
+    project = [Model.from_api(BUILDINGS)]
+    offered = offered_models(project, status)
+    # The project's first; then the custom ones; then the others, in the order of the status; each once
+    assert [m.id for m in offered] == ["wd-buildings", "wd-custom-solar", "wd-forest", "wd-roads", "wd-lab-pools",
+                                       "wd-two-sources"]
+    assert offered[0] is project[0]
+    # A "default" and a "lab" model the project doesn't list are offered and count as not linked
+    for model_id in ("wd-lab-pools", "wd-two-sources"):
+        model = next(m for m in offered if m.id == model_id)
+        assert not is_linked(model, project)
+    assert is_linked(offered[0], project)
+    # Without a status the project's models are all there is
+    assert offered_models(project, None) == project
+
+
+def test_the_status_lists_the_account_models_with_their_kind():
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR, LAB_POOLS
+    extra = [CUSTOM_SOLAR, LAB_POOLS, CUSTOM_ROOFS, CUSTOM_SOLAR]
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + extra))
+    assert [m.id for m in status.models] == ["wd-buildings", "wd-forest", "wd-roads", "wd-custom-solar",
+                                             "wd-lab-pools", "wd-custom-roofs"]       # each once
+    assert [m.kind for m in status.models] == ["", "", "", "custom", "lab", "custom"]
+    # Custom only (not Lab, not Mapflow's), newest first
+    assert [m.id for m in status.custom_models] == ["wd-custom-roofs", "wd-custom-solar"]
+    solar = status.custom_models[1]
+    assert (solar.display_name, solar.recommended_zoom, solar.base_price) == ("[custom] Solar farms v2", 19, 12)
+    assert status.custom_models[0].recommended_zoom is None
+    assert UserStatus.from_api(STATUS).custom_models == []
+    # Each poll compares the answer with the one before: the same answer is the same status
+    assert UserStatus.from_api(dict(STATUS, models=[CUSTOM_SOLAR])) == UserStatus.from_api(
+        dict(STATUS, models=[CUSTOM_SOLAR]))
+
+
+def test_each_custom_model_is_a_card_in_the_custom_section_and_sets_its_own_model():
+    from mapflow_next.core.scenarios import account_scenario, model_title
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR
+    solar, roofs = Model.from_api(CUSTOM_SOLAR), Model.from_api(CUSTOM_ROOFS)
+    assert model_title(solar) == "Solar farms v2" and model_title(roofs) == "Roofs test site"
+    card = account_scenario(solar)
+    assert card.id == "model:wd-custom-solar" and card.categories == ["custom"] and card.account
+    assert not card.custom                      # usable at once: no "On request"
+    assert card.sets_model and card.zoom == 19 and card.best_short == "zoom 19"
+    assert card.price_short == "12 cr/km² + imagery" and card.short == "Solar farm outlines (a test model)"
+    assert account_scenario(roofs).price_short == "Price in the run form"
+    assert account_scenario(roofs).zoom is None
+    # Resolved by id, never by keywords: a project model with a similar name is not it
+    lookalike = Model(id="wd-other", name="Solar farms v2")
+    assert resolve(card, [lookalike]).model is None
+    assert resolve(card, [lookalike, solar]).model is solar
+
+
+def test_the_catalogue_puts_the_account_models_first_in_custom_and_takes_them_away():
+    from .fixtures import CUSTOM_ROOFS, CUSTOM_SOLAR
+    catalogue = Catalogue.load(RESOURCES / "scenarios")
+    static_custom = [s.id for s in catalogue.in_category("custom")]
+    popular = [s.id for s in catalogue.popular(4)]
+    models = [Model.from_api(CUSTOM_ROOFS), Model.from_api(CUSTOM_SOLAR)]
+    assert catalogue.set_account_models(models) is True
+    assert catalogue.set_account_models(models) is False            # the same models: nothing to redraw
+    assert [s.id for s in catalogue.in_category("custom")] == ["model:wd-custom-roofs", "model:wd-custom-solar",
+                                                               *static_custom]
+    assert catalogue.get("model:wd-custom-solar").title == "Solar farms v2"
+    assert [s.id for s in catalogue.popular(4)] == popular            # never among the popular ones
+    assert "model:wd-custom-solar" in [s.id for s in catalogue.search("solar farms")]
+    assert scenario_for_model(catalogue, models[1], []).id == "model:wd-custom-solar"
+    assert catalogue.set_account_models([]) is True
+    assert [s.id for s in catalogue.in_category("custom")] == static_custom
+    assert catalogue.get("model:wd-custom-solar") is None
+
+
+def test_the_default_project_is_called_home():
+    """As in Mapflow Web: the default project is Home, for processings in no project; the others keep their name."""
+    me = "me@example.com"
+    default = Project.from_api(dict(PROJECT, isDefault=True), me)
+    other = Project.from_api(dict(PROJECT, isDefault=False, name=""), me)
+    named = Project.from_api(dict(PROJECT, isDefault=False), me)
+    assert default.title == "Home" and other.title == "Untitled project" and named.title == PROJECT["name"]
+
+
+def test_mapflow_scenarios_never_take_an_account_custom_model_by_keyword(catalogue):
+    """An account custom model named "Forest" must not replace Mapflow's "Forest and trees" in the stock
+    scenarios, nor stand in for it in a project that lacks it: it has its own card, matched by id."""
+    from .fixtures import CUSTOM_SOLAR
+    mine = Model.from_api(dict(CUSTOM_SOLAR, id="wd-my-forest", name="Forest", displayName="Forest"))
+    with_forest = [Model.from_api(BUILDINGS), Model.from_api(FOREST), mine]
+    for scenario_id in ("forest", "veg-height", "crowns"):
+        assert resolve(catalogue.get(scenario_id), with_forest).model.id == "wd-forest", scenario_id
+        assert resolve(catalogue.get(scenario_id), [Model.from_api(BUILDINGS), mine]).model is None, scenario_id
+    catalogue.set_account_models([mine])
+    try:
+        assert resolve(catalogue.get("model:wd-my-forest"), with_forest).model.id == "wd-my-forest"
+        assert scenario_for_model(catalogue, mine, []).id == "model:wd-my-forest"
+        assert catalogue.in_category("all")[-1].id == "model:wd-my-forest"     # after Mapflow's in "All"
+        assert catalogue.in_category("custom")[0].id == "model:wd-my-forest"   # first in its own section
+    finally:
+        catalogue.set_account_models([])
+
+
+def test_my_imagery_view_does_not_reload_when_nothing_changed():
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.services.imagery import Imagery
+    asked = []
+
+    class Api:
+        def mosaic_page(self, offset, limit, query, done, failed=None, sort=None):
+            asked.append((offset, limit, query, sort.key))
+            done([], 0, False)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: 0
+
+    imagery = Imagery(Api())
+    imagery.set_view(query="beir")
+    imagery.set_view(query="beir ")                     # a trailing space: the same search
+    imagery.set_view(sort=MOSAIC_SORTS[0])              # the same order
+    assert [a[2] for a in asked] == ["beir"]
+    imagery.set_view(sort=MOSAIC_SORTS[2])
+    assert asked[-1][3] == "name" and len(asked) == 2
+
+
+def test_my_imagery_refresh_waits_for_a_show_more_on_its_way():
+    """The listing's refresh must not drop a "Show more" page of the view: it follows it instead."""
+    from mapflow_next.core.models import Mosaic
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.services.imagery import Imagery
+    pending = []
+
+    class Api:
+        def mosaic_page(self, offset, limit, query, done, failed=None, sort=None):
+            pending.append((offset, limit, done))
+
+        def __getattr__(self, name):
+            return lambda *a, **k: 0
+
+    def mosaic(n):
+        return Mosaic.from_api({"id": f"m{n}", "name": f"M {n}", "created_at": "2026-11-01T00:00:00Z"})
+
+    imagery = Imagery(Api())
+    imagery.set_view(sort=MOSAIC_SORTS[2])
+    offset, limit, done = pending.pop()
+    done([mosaic(n) for n in range(50)], 70, True)
+    imagery.load_more_view()
+    more = pending.pop()
+    assert more[0] == 50
+    imagery._load_view("refresh")                       # the 30-second poll of the listing comes now
+    assert not pending                                  # …and waits
+    more[2]([mosaic(n) for n in range(50, 70)], 70, False)
+    assert len(imagery.view) == 70
+    offset, limit, done = pending.pop()                 # then refreshes all that is shown
+    assert offset == 0 and limit >= 70
+
+
+# ---------- multi-source processings (white-maps-backend docs/multi-source-processing.md §§ 1, 2, 4, 7) ----------
+
+def _two_source_wd():
+    return dict(BUILDINGS, sources=[{"index": 1, "label": "After"}, {"index": 0, "label": "Before"}])
+
+
+def test_wd_sources_are_parsed_and_sorted():
+    model = Model.from_api(_two_source_wd())
+    assert [(s.index, s.label) for s in model.sources] == [(0, "Before"), (1, "After")]
+    assert model.source_count == 2
+
+
+def test_wd_with_one_input_has_one_source_without_a_label():
+    model = Model.from_api(dict(BUILDINGS, sources=[{"index": 0, "label": None}]))
+    assert [(s.index, s.label) for s in model.sources] == [(0, None)] and model.source_count == 1
+    assert Model.from_api(dict(BUILDINGS, sources=[{"index": 0, "label": ""}])).sources[0].label is None
+
+
+@pytest.mark.parametrize("wd", [BUILDINGS, dict(BUILDINGS, sources=None), dict(BUILDINGS, sources=[]),
+                                dict(BUILDINGS, sources="x"), dict(BUILDINGS, sources=["x", None])])
+def test_wd_without_sources_counts_as_one(wd):
+    model = Model.from_api(wd)
+    assert model.source_count == 1 and [(s.index, s.label) for s in model.sources] == [(0, None)]
+
+
+def _multi_processing_json():
+    data = processing_json("p-multi", "OK", 100)
+    data["rasterLayer"] = {"id": "r1", "tileUrl": "https://t.example/1/{z}/{x}/{y}",
+                           "tileJsonUrl": "https://t.example/1"}
+    data["sources"] = [
+        {"index": 1, "label": "After", "sourceType": "userDefined", "dataProviderId": None, "dataProviderName": None,
+         "rasterLayer": {"id": "r1", "tileUrl": "https://t.example/1/{z}/{x}/{y}",
+                         "tileJsonUrl": "https://t.example/1"},
+         "sourceParams": {"userDefined": {"sourceType": "xyz", "url": "https://x.example/{z}/{x}/{y}", "zoom": 17,
+                                          "rasterLogin": "u", "rasterPassword": "p"}}},  # pragma: allowlist secret
+        {"index": 0, "label": "Before", "sourceType": "dataProvider", "dataProviderId": "dp-1",
+         "dataProviderName": "mapbox",
+         "rasterLayer": {"id": "r0", "tileUrl": "https://t.example/0/{z}/{x}/{y}",
+                         "tileJsonUrl": "https://t.example/0"},
+         "sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}}]
+    return data
+
+
+def test_processing_output_sources_are_parsed_in_index_order():
+    processing = Processing.from_api(_multi_processing_json())
+    assert processing.is_multi_source and [s.index for s in processing.sources] == [0, 1]
+    first, second = processing.sources
+    assert (first.label, first.source_type, first.data_provider_id, first.data_provider_name) == \
+        ("Before", "dataProvider", "dp-1", "mapbox")
+    assert (first.raster_id, first.raster_tile_url, first.raster_tilejson_url) == \
+        ("r0", "https://t.example/0/{z}/{x}/{y}", "https://t.example/0")
+    assert first.info.kind == "provider" and first.info.zoom == 18
+    assert second.info.kind == "custom" and second.info.zoom == 17 and second.info.source_type == "XYZ"
+    assert processing.source_list == processing.sources
+    # the top-level fields stay as they were
+    assert processing.source.kind == "provider" and processing.raster_tilejson_url == "https://t.example/1"
+    assert "rasterLogin" not in repr(processing) and "p'" not in repr(second.info)
+
+
+def test_processing_without_sources_counts_as_one():
+    data = processing_json("p1", "OK", 100)
+    data["rasterLayer"] = {"id": "r", "tileUrl": "https://t.example/{z}/{x}/{y}", "tileJsonUrl": "https://t.example/j"}
+    processing = Processing.from_api(data)
+    assert processing.sources == [] and not processing.is_multi_source
+    (only,) = processing.source_list
+    assert only.index == 0 and only.label is None and only.info == processing.source
+    assert only.raster_tile_url == processing.raster_tile_url
+    assert only.raster_tilejson_url == processing.raster_tilejson_url
+
+
+def test_processing_sources_tolerate_nulls():
+    data = processing_json("p1", "OK", 100)
+    data["sources"] = [{"index": 0, "label": None, "rasterLayer": None, "sourceParams": None}, "x"]
+    (only,) = Processing.from_api(data).sources
+    assert only.raster_tile_url == "" and only.raster_id == "" and only.info.kind == "unknown"
+
+
+def _source_draft(count=2, **kwargs):
+    draft = _draft(zoom=19)
+    wd = dict(BUILDINGS, sources=[{"index": i, "label": None} for i in range(count)])
+    draft.model = Model.from_api(wd)
+    other = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 17)
+    draft.extra_imagery = [other] * (count - 1)
+    for key, value in kwargs.items():
+        setattr(draft, key, value)
+    return draft
+
+
+def test_payload_of_one_source_has_source_params_only():
+    params = _source_draft(1).payload("project-1")["params"]
+    assert params == {"sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "19"}}}
+
+
+def test_payload_of_two_sources_has_sources_only_in_index_order():
+    body = _source_draft(2).payload("project-1")
+    assert body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "19"}},
+                                          {"dataProvider": {"providerName": "mapbox", "zoom": "17"}}]}
+    assert "sourceParams" not in body["params"] and body["meta"]["source-app"] == "qgis"
+
+
+def test_payload_of_two_sources_needs_both():
+    draft = _source_draft(2, extra_imagery=[])
+    with pytest.raises(ValueError):
+        draft.payload("project-1")
+    assert draft.source_choices()[1] is None
+
+
+def test_payload_of_two_sources_takes_credentials_per_index():
+    draft = _source_draft(2)
+    draft.extra_imagery = [_tile_choice(zoom=17, login="u", password="p")]  # pragma: allowlist secret
+    body = draft.payload("project-1", credentials={1: ("u", "p")})  # pragma: allowlist secret
+    assert "rasterLogin" not in body["params"]["sources"][0].get("dataProvider", {})
+    assert body["params"]["sources"][1]["userDefined"]["rasterLogin"] == "u"
+    with pytest.raises(ValueError):
+        draft.payload("project-1", credentials=("u", "p"))  # pragma: allowlist secret
+    assert "rasterLogin" not in draft.payload("project-1")["params"]["sources"][1]["userDefined"]
+
+
+def test_issues_name_the_missing_source():
+    draft = _source_draft(2, extra_imagery=[])
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+    texts = [i.text for i in draft.issues(project, status) if i.field == "imagery"]
+    assert texts == ["Choose imagery for Image 2."]
+    assert _source_draft(2).issues(project, status) == []
+    draft.imagery = None
+    assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == \
+        ["Choose imagery for Image 1.", "Choose imagery for Image 2."]
+    one = _source_draft(1)
+    one.imagery = None
+    assert [i.text for i in one.issues(project, status) if i.field == "imagery"] == ["Choose imagery."]
+
+
+def test_cost_details_parse_the_cost_by_source():
+    from mapflow_next.core.models import CostDetails
+    details = CostDetails.from_api({"dataCost": 120, "processingCost": 300,
+                                    "dataCostBySource": [{"index": 0, "cost": 70}, {"index": 1, "cost": 50}]})
+    assert details.data_cost_by_source == {0: 70, 1: 50} and details.total == 420
+    one = CostDetails.from_api({"dataCost": 5, "processingCost": 1, "dataCostBySource": [{"index": 0, "cost": 5}]})
+    assert one.data_cost_by_source == {0: 5}
+    assert CostDetails.from_api({"dataCost": 5, "processingCost": 1}).data_cost_by_source == {}
+
+
+@pytest.mark.parametrize("code,params,text", [
+    ("SOURCE_COUNT_MISMATCH", {"expected": "2", "actual": "1"}, "This model needs 2 sources, the request has 1."),
+    ("SOURCE_NOT_SUPPORTED", {"index": "1", "sourceType": "myImagery"},
+     "Source 2 (myImagery) is not supported in a processing with several sources."),
+    ("SOURCES_IDENTICAL", {"indexes": "0,1"},
+     "Sources 1, 2 are the same. Choose a different imagery for each source.")])
+def test_source_errors_have_a_text(code, params, text):
+    assert describe(code, params, "server text") == text
+    assert describe(code, None, "server text") == "server text"
+
+
+def test_source_params_conflict_has_a_text():
+    text = describe("SOURCE_PARAMS_CONFLICT", {}, "server text")
+    assert text != "server text" and "`" not in text
+
+
+# ---------- multi-source processings: the source UI (T20b) ----------
+
+def _labelled_draft(labels, **kwargs):
+    draft = _source_draft(len(labels), **kwargs)
+    draft.model = Model.from_api(dict(BUILDINGS, sources=[{"index": i, "label": label}
+                                                          for i, label in enumerate(labels)]))
+    return draft
+
+
+@pytest.mark.parametrize("labels,titles", [
+    (["before", "after"], ["Before", "After"]),
+    (["AFTER", "t_2020"], ["After", "T 2020"]),
+    ([None, None], ["Image 1", "Image 2"]),
+    ([None, "", "Third"], ["Image 1", "Image 2", "Third"]),
+    ([None] * 4, ["Image 1", "Image 2", "Image 3", "Image 4"]),
+])
+def test_source_titles_follow_the_labels(labels, titles):
+    model = _labelled_draft(labels).model
+    assert [model.source_title(i) for i in range(model.source_count)] == titles
+    assert [s.title for s in model.sources] == titles
+    assert model.source_title(7) == "Image 8"
+
+
+def test_before_after_models_say_so_before_the_run_form():
+    from mapflow_next.core.models import BEFORE_AFTER_HINT, compares_before_after
+    from mapflow_next.core.scenarios import account_scenario
+    change = _labelled_draft(["before", "after"]).model
+    assert change.sources_summary() == "2 images: Before, After" and compares_before_after(change.sources)
+    card = account_scenario(change)
+    assert card.images == "2 images" and card.best.startswith("2 images: Before, After, of the same")
+    plain = _labelled_draft([None, None]).model
+    assert plain.sources_summary() == "2 images: Image 1, Image 2" and not compares_before_after(plain.sources)
+    one = Model.from_api(BUILDINGS)
+    assert one.sources_summary() == "" and account_scenario(one).images == ""
+    assert "earlier" in BEFORE_AFTER_HINT and "later" in BEFORE_AFTER_HINT
+
+
+def test_fit_sources_removes_kinds_a_several_source_model_refuses():
+    draft = _source_draft(2)
+    draft.imagery = ImageryChoice.from_mosaic("m-1", "Drone")
+    draft.extra_imagery = [ImageryChoice.from_catalog("i", "Maxar", 18, "Scene")]
+    draft.fit_sources()
+    assert draft.imagery is None and draft.extra_imagery == [None]
+    draft.fit_sources()                                         # idempotent
+    assert draft.imagery is None and draft.extra_imagery == [None]
+
+
+def test_fit_sources_keeps_provider_and_tile_choices():
+    draft = _source_draft(2)
+    tile = _tile_choice(zoom=17)
+    draft.extra_imagery = [tile]
+    before = draft.imagery
+    draft.fit_sources()
+    assert draft.imagery is before and draft.extra_imagery == [tile]
+
+
+def test_fit_sources_cuts_the_list_to_the_model():
+    draft = _source_draft(3)
+    draft.extra_imagery = [_tile_choice(zoom=17), _tile_choice(zoom=18, layer_id="l2")]
+    draft.model = _labelled_draft([None, None]).model
+    draft.fit_sources()
+    assert len(draft.extra_imagery) == 1
+    draft.model = Model.from_api(BUILDINGS)
+    draft.fit_sources()
+    assert draft.extra_imagery == [] and draft.source_choices() == [draft.imagery]
+
+
+def test_fit_sources_keeps_the_kinds_for_one_source():
+    draft = _source_draft(1)
+    draft.imagery = ImageryChoice.from_mosaic("m-1", "Drone")
+    draft.fit_sources()
+    assert draft.imagery.kind == "my_imagery"
+
+
+def test_set_source_and_source_by_index():
+    draft = _source_draft(3, extra_imagery=[])
+    tile = _tile_choice(zoom=17)
+    draft.set_source(2, tile)
+    assert draft.extra_imagery == [None, tile] and draft.source(2) is tile and draft.source(1) is None
+    other = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18)
+    draft.set_source(0, other)
+    assert draft.imagery is other and draft.source(0) is other
+    draft.set_source(5, tile)                                   # outside the model: ignored
+    assert len(draft.extra_imagery) == 2 and draft.source(5) is None
+    draft.set_source(1, None)
+    assert draft.extra_imagery == [None, tile]
+
+
+def test_same_source_by_the_contract():
+    provider = DataProvider.from_api(MAPBOX)
+    a, b = ImageryChoice.from_provider(provider, 17), ImageryChoice.from_provider(provider, 17)
+    assert a.same_source(b) and not a.same_source(ImageryChoice.from_provider(provider, 18))
+    tile = _tile_choice(zoom=17)
+    assert tile.same_source(_tile_choice(zoom=17, layer_id="other"))
+    assert tile.same_source(_tile_choice(zoom=18))              # the same address: the same source
+    assert not tile.same_source(_tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17))
+    assert not a.same_source(tile) and not tile.same_source(a)
+    mosaic = ImageryChoice.from_mosaic("m", "A")
+    assert not mosaic.same_source(mosaic)
+
+
+def test_duplicate_sources_lists_the_pairs():
+    provider = DataProvider.from_api(MAPBOX)
+    same = ImageryChoice.from_provider(provider, 19)
+    draft = _source_draft(3)
+    draft.extra_imagery = [ImageryChoice.from_provider(provider, 17), same]
+    assert draft.duplicate_sources() == [(0, 2)]
+    draft.extra_imagery = [ImageryChoice.from_provider(provider, 17), ImageryChoice.from_provider(provider, 18)]
+    assert draft.duplicate_sources() == []
+    assert _source_draft(1).duplicate_sources() == []
+
+
+def test_issues_of_a_several_source_draft():
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+
+    def texts(draft):
+        return [i.text for i in draft.issues(project, status) if i.field == "imagery"]
+
+    draft = _labelled_draft(["before", "after"])
+    assert texts(draft) == []
+    draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
+    assert texts(draft) == ["After: Choose a data provider or a QGIS tile layer."]
+    draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
+    assert texts(draft) == ["Before and After are the same imagery. Choose a different one for each image."]
+    draft.extra_imagery = [None]
+    assert texts(draft) == ["Choose imagery for After."]
+    # nothing of this for one source
+    one = _source_draft(1)
+    one.imagery = ImageryChoice.from_mosaic("m", "A")
+    assert texts(one) == []
+
+
+def test_min_order_of_a_several_source_draft_takes_the_largest_provider_minimum():
+    small = DataProvider.from_api(MAPBOX)
+    draft = _source_draft(2)
+    big = DataProvider.from_api(MAPBOX)
+    big.min_area_km2 = 5.0
+    big.name = "big"
+    small.min_area_km2 = 2.0
+    draft.imagery = ImageryChoice.from_provider(small, 19)
+    draft.extra_imagery = [ImageryChoice.from_provider(big, 17)]
+    assert draft.min_order() == (5.0, big.display_name)
+
+
+def test_estimate_of_a_several_source_draft_sums_the_imagery():
+    draft = _source_draft(2)
+    one = draft.estimate().imagery_price
+    prices = [c.price_per_km2 for c in draft.source_choices()]
+    assert one == sum(prices)
+    draft.extra_imagery = [_tile_choice(zoom=17)]
+    assert draft.estimate().imagery_price is None
+    draft.extra_imagery = [None]
+    assert draft.estimate().imagery_price is None
+    single = _source_draft(1)
+    assert single.estimate().imagery_price == single.imagery.price_per_km2
+
+
+def test_request_from_the_dialog_state_for_one_source():
+    draft = _source_draft(1)
+    draft.set_source(0, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18))
+    body = draft.payload("project-1")
+    assert body["params"] == {"sourceParams": {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}}
+    assert body["meta"]["source"] == "mapbox"
+
+
+def test_request_from_the_dialog_state_for_two_sources():
+    draft = _source_draft(2, extra_imagery=[])
+    draft.set_source(1, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 17))
+    draft.set_source(0, ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 18))
+    params = draft.payload("project-1")["params"]
+    assert list(params) == ["sources"]
+    assert [item["dataProvider"]["zoom"] for item in params["sources"]] == ["18", "17"]
+    draft.set_source(1, _tile_choice(zoom=16, login="u", password="p"))  # pragma: allowlist secret
+    body = draft.payload("project-1", credentials={1: ("u", "p")})  # pragma: allowlist secret
+    assert [list(item) for item in body["params"]["sources"]] == [["dataProvider"], ["userDefined"]]
+    assert body["params"]["sources"][1]["userDefined"]["zoom"] == 16 and "sourceParams" not in body["params"]
+
+
+def test_cost_lines_by_source():
+    from mapflow_next.core.formatting import cost_lines_by_source
+    from mapflow_next.core.models import CostDetails
+    details = CostDetails.from_api({"dataCost": 120, "processingCost": 300,
+                                    "dataCostBySource": [{"index": 0, "cost": 70}, {"index": 1, "cost": 50}]})
+    assert cost_lines_by_source(["before", "after"], details) == \
+        ["before: 70 credits", "after: 50 credits", "Processing: 300 credits"]
+    assert cost_lines_by_source(["Image 1", "Image 2", "Image 3"], details)[2] == "Image 3: 0 credits"
+    big = CostDetails(data_cost=1200, processing_cost=3000, data_cost_by_source={0: 1200})
+    assert cost_lines_by_source(["a"], big) == ["a: 1,200 credits", "Processing: 3,000 credits"]

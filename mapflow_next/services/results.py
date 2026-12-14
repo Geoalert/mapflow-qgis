@@ -4,7 +4,7 @@ from __future__ import annotations
 import functools
 import secrets
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.core import QgsApplication, QgsMapLayer, QgsRectangle
@@ -156,35 +156,55 @@ class Results(QObject):
         self.api.download_result(processing.id, target, downloaded, self._download_failed(processing))
 
     def _with_imagery(self, processing: Processing, vectors: list) -> None:
-        """Add the source imagery under the results (its extent comes from the tilejson), then zoom."""
+        """Add the source imagery under the results (the extent of each comes from its tilejson), then zoom.
+        A processing with several sources gets one raster per source that has one, in index order."""
         @self._continuing(processing)
-        def finish(raster: Optional[QgsMapLayer]):
-            added = []
-            if raster is not None:
-                added.append(self.layers.add(raster, processing.id))
+        def finish(rasters: List[QgsMapLayer]):
+            added = [self.layers.add(raster, processing.id) for raster in rasters]
             for vector in reversed(vectors):
                 added.append(self.layers.add(vector, processing.id))
             self.layers.zoom_to([layer for layer in added if not layer.extent().isEmpty()] or added)
             self._set_busy(processing.id, False)
             self.loaded.emit(processing.id, [layer.id() for layer in added])
 
-        if not processing.raster_tile_url:
-            finish(None)
+        if processing.is_multi_source:
+            wanted = [(source.raster_tile_url, source.raster_tilejson_url,
+                       f"{processing.name} · {source.title}")
+                      for source in processing.sources if source.raster_tile_url]
+        elif processing.raster_tile_url:
+            wanted = [(processing.raster_tile_url, processing.raster_tilejson_url, f"{processing.name} · imagery")]
+        else:
+            wanted = []
+        # The answers come in any order: each lands in its own slot, and the layers are added when all are in
+        rasters: List[Optional[QgsMapLayer]] = [None] * len(wanted)
+        pending = [len(wanted)]
+        if not wanted:
+            finish([])
             return
-        name = f"{processing.name} · imagery"
 
+        def arrived(slot: int, raster: Optional[QgsMapLayer]) -> None:
+            rasters[slot] = raster
+            pending[0] -= 1
+            if pending[0] == 0:
+                finish([r for r in rasters if r is not None])
+
+        for slot, (tile_url, tilejson_url, name) in enumerate(wanted):
+            self._raster(processing, tile_url, tilejson_url, name, lambda raster, slot=slot: arrived(slot, raster))
+
+    def _raster(self, processing: Processing, tile_url: str, tilejson_url: str, name: str,
+                then: Callable[[Optional[QgsMapLayer]], None]) -> None:
+        """One tile raster, with the extent of its tilejson when it has one."""
         @self._continuing(processing)
         def with_extent(tilejson: dict):
-            finish(self.layers.tile_raster(processing.raster_tile_url, name,
-                                           bounds_extent((tilejson or {}).get("bounds")),
-                                           int((tilejson or {}).get("maxzoom") or 21)))
+            then(self.layers.tile_raster(tile_url, name, bounds_extent((tilejson or {}).get("bounds")),
+                                         int((tilejson or {}).get("maxzoom") or 21)))
 
         @self._continuing(processing)
         def without_extent(_error=None):
-            finish(self.layers.tile_raster(processing.raster_tile_url, name))
+            then(self.layers.tile_raster(tile_url, name))
 
-        if processing.raster_tilejson_url:
-            self.api.tilejson(processing.raster_tilejson_url, with_extent, without_extent)
+        if tilejson_url:
+            self.api.tilejson(tilejson_url, with_extent, without_extent)
         else:
             without_extent()
 

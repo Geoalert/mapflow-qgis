@@ -10,8 +10,9 @@ from urllib.parse import quote, urlencode
 
 from ..config import (IMAGE_DOWNLOAD_TIMEOUT_S, PROCESSINGS_PAGE_SIZE, PROJECTS_PAGE_SIZE, RESULT_TIMEOUT_S,
                       SEARCH_PAGE_SIZE)
-from ..core.models import (CatalogImage, ImageDownload, Mosaic, MosaicImage, PlannedProcessing, Processing, Project,
-                           StorageLimits, UserStatus, aois_geojson, planned_processings)
+from ..core.models import (CatalogImage, CostDetails, ImageDownload, Mosaic, MosaicImage, PlannedProcessing,
+                           Processing, Project, StorageLimits, UserStatus, aois_geojson, planned_processings)
+from ..core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, SortOrder
 from .http import Http
 
 OnError = Optional[Callable]
@@ -47,9 +48,11 @@ class MapflowApi:
         self.http.abort_all()
 
     def projects_page(self, email: str, on_done: Callable[[List[Project], int], None], on_error: OnError = None,
-                      query: str = "", offset: int = 0, limit: int = PROJECTS_PAGE_SIZE) -> int:
-        """One page of projects, most recently updated first; `query` filters by name on the server."""
-        body = {"limit": limit, "offset": offset, "sortBy": "UPDATED", "sortOrder": "DESC"}
+                      query: str = "", offset: int = 0, limit: int = PROJECTS_PAGE_SIZE,
+                      sort: SortOrder = PROJECT_SORTS[0]) -> int:
+        """One page of projects in the `sort` order (newest first by default); `query` filters by name on the
+        server."""
+        body = {"limit": limit, "offset": offset, **sort.body}
         if query.strip():
             body["filter"] = query.strip()
         return self.http.post("projects/page", body, on_error=on_error,
@@ -89,6 +92,13 @@ class MapflowApi:
         """A project and its processings (DELETE /projects/{id}). The answer is not read."""
         self.http.delete(f"projects/{project_id}", on_success=on_done, on_error=on_error, parse="text")
 
+    def link_model(self, project_id: str, model_id: str, on_done: Callable[[object], None],
+                   on_error: OnError = None) -> None:
+        """POST /projects/{id}/models/{model id}: the model joins the project's workflowDefs, as Mapflow Web's
+        "Add to project and use" does. Only who manages the project's models may do it. The answer is not read."""
+        self.http.post(f"projects/{project_id}/models/{model_id}", on_success=on_done, on_error=on_error,
+                       parse="text")
+
     def project(self, project_id: str, email: str, on_done: Callable[[Project], None],
                 on_error: OnError = None) -> None:
         self.http.get(f"projects/{project_id}", on_error=on_error,
@@ -98,9 +108,10 @@ class MapflowApi:
 
     def processings(self, project_id: str, on_done: Callable[[List[Processing], int], None],
                     on_error: OnError = None, limit: int = PROCESSINGS_PAGE_SIZE, offset: int = 0,
-                    terms: str = "") -> None:
-        """One page, newest first. `terms` is a name search on the server; empty is not sent."""
-        body = {"limit": limit, "offset": offset, "sortBy": "CREATED", "sortOrder": "DESC"}
+                    terms: str = "", sort: SortOrder = PROCESSING_SORTS[0]) -> None:
+        """One page in the `sort` order (newest first by default). `terms` is a name search on the server; empty
+        is not sent."""
+        body = {"limit": limit, "offset": offset, **sort.body}
         terms = terms.strip()
         if terms:
             body["terms"] = terms
@@ -122,6 +133,10 @@ class MapflowApi:
         return self.http.post("processing/cost/v2", payload, parse="text", on_error=on_error,
                               on_success=lambda text: on_done(int(float(text.strip().strip('"')))))
 
+    def cost_details(self, payload: dict, on_done: Callable[[CostDetails], None], on_error: OnError = None) -> int:
+        return self.http.post("processing/cost/details/v2", payload, on_error=on_error,
+                              on_success=lambda data: on_done(CostDetails.from_api(data)))
+
     def start(self, payload: dict, on_done: Callable[[Optional[Processing]], None], on_error: OnError = None) -> None:
         def done(data):
             on_done(Processing.from_api(data) if isinstance(data, dict) and data.get("id") else None)
@@ -133,6 +148,13 @@ class MapflowApi:
     def rename(self, processing: Processing, name: str, description: str, on_done: Callable,
                on_error: OnError = None) -> None:
         self.http.put(f"processings/{processing.id}/v2", {"name": name, "description": description},
+                      on_success=on_done, on_error=on_error)
+
+    def move(self, processing: Processing, project_id: str, on_done: Callable, on_error: OnError = None) -> None:
+        """Link a processing to another project of the user: PUT /processings/{id} with `projectId`. The name and
+        description go with it as they are, so a server that reads the body as the whole record keeps them."""
+        self.http.put(f"processings/{processing.id}",
+                      {"projectId": project_id, "name": processing.name, "description": processing.description},
                       on_success=on_done, on_error=on_error)
 
     def delete(self, processing_id: str, on_done: Callable, on_error: OnError = None) -> None:
@@ -167,11 +189,12 @@ class MapflowApi:
                                                     int((d or {}).get("total") or 0)))
 
     def mosaic_page(self, offset: int, limit: int, query: str, on_done: Callable[[List[Mosaic], int, bool], None],
-                    on_error: OnError = None) -> None:
-        """One page of the user's collections, newest first (GET rasters/mosaic/page). `query` searches the
-        collections' and their images' names on the server; empty matches all (an empty name_contains is
-        refused with 422, so it isn't sent). `on_done` gets (collections, total, has_next)."""
-        params = {"offset": offset, "limit": limit, "sort": "created_at", "order": "desc"}
+                    on_error: OnError = None, sort: SortOrder = MOSAIC_SORTS[0]) -> None:
+        """One page of the user's collections in the `sort` order, newest first by default (GET
+        rasters/mosaic/page). `query` searches the collections' and their images' names on the server; empty
+        matches all (an empty name_contains is refused with 422, so it isn't sent). `on_done` gets (collections,
+        total, has_next)."""
+        params = {"offset": offset, "limit": limit, "sort": sort.sort_by, "order": sort.sort_order}
         if query.strip():
             params["name_contains"] = query.strip()
 

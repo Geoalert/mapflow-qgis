@@ -1,6 +1,7 @@
 """Projects: a window to find, pin and switch projects, with what's in each one and who it's shared with."""
 from __future__ import annotations
 
+import sys
 from typing import Dict, List, Optional
 
 from qgis.PyQt.QtCore import QSize, Qt, QTimer, pyqtSignal
@@ -10,11 +11,12 @@ from qgis.PyQt.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLab
 
 from ..config import Links
 from ..core import formatting
-from ..core.models import Project, Role
+from ..core.models import HOME, HOME_DESCRIPTION, Project, Role
+from ..core.sorting import DEFAULT_SORT, PROJECT_SORTS, arrange, find
 from . import icons
 from .theme import stylesheet, tokens
-from .widgets import (Callout, ElidedLabel, FocusRing, Pill, button, clear_layout, event_pos, label, link, menu_action,
-                      tool)
+from .widgets import (Callout, ElidedLabel, FocusRing, Pill, SortButton, button, clear_layout, event_pos, label, link,
+                      hbox, menu_action, tool)
 from ..core.guard import guarded
 
 GAP = 14
@@ -42,14 +44,15 @@ class ProjectTile(FocusRing, QFrame):
     renameRequested = pyqtSignal(str)
     deleteRequested = pyqtSignal(str)
 
-    def __init__(self, project: Project, current: bool, pinned: bool, parent: Optional[QWidget] = None):
+    def __init__(self, project: Project, current: bool, pinned: bool, parent: Optional[QWidget] = None,
+                 date: str = "updated"):
         super().__init__(parent)
         self.project = project
         self.setProperty("card", "tile")
         self.setProperty("current", current)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(f"Project {project.name}")
+        self.setAccessibleName(HOME if project.is_default else f"Project {project.name}")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # tiles in a row share its height
         t = tokens()
         layout = QVBoxLayout(self)
@@ -59,19 +62,21 @@ class ProjectTile(FocusRing, QFrame):
         top = QHBoxLayout()
         top.setSpacing(8)
         badge = QLabel(self)
-        badge.setPixmap(icons.pixmap("users" if project.shared else "folder", t["ink"], 16))
+        badge.setPixmap(icons.pixmap("home" if project.is_default else "users" if project.shared else "folder",
+                                     t["ink"], 16))
         top.addWidget(badge)
-        top.addWidget(ElidedLabel(project.name or "Untitled project", "title"), 1)
+        top.addWidget(ElidedLabel(project.title, "title"), 1)
         pin = tool("pin-filled" if pinned else "pin", "Unpin" if pinned else "Pin to the top", "plain", 16)
         if pinned:
             pin.setIcon(icons.icon("pin-filled", t["primary"], 16))
         pin.clicked.connect(guarded(lambda *_: self.pinToggled.emit(project.id, not pinned)))
         self.pin_button = pin
+        pin.setVisible(not project.is_default)          # Home always comes first: nothing to pin
         top.addWidget(pin)
         layout.addLayout(top)
 
-        fallback = "Default project" if project.is_default else "No description"
-        description_text = (project.description or "").strip() or fallback
+        description_text = HOME_DESCRIPTION if project.is_default else \
+            (project.description or "").strip() or "No description"
         description = ElidedLabel(" ".join(description_text.split()), "meta")
         description.setTextFormat(Qt.TextFormat.PlainText)
         description.setToolTip(description_text)
@@ -106,8 +111,10 @@ class ProjectTile(FocusRing, QFrame):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(6)
-        updated = formatting.when(project.updated) if project.updated else ""
-        bottom.addWidget(label(f"Updated {updated}" if updated else "", "meta"), 1)
+        # The date the list runs by: when it was created, unless the list is in the order of the last update
+        stamp = project.created if date == "created" else project.updated
+        when = formatting.when(stamp) if stamp else ""
+        bottom.addWidget(label(f"{'Created' if date == 'created' else 'Updated'} {when}" if when else "", "meta"), 1)
         share = tool("share", "Share this project in Mapflow Web", "plain", 15)
         share.clicked.connect(guarded(lambda *_: self.shareRequested.emit(project.id)))
         self.share_button = share
@@ -144,8 +151,9 @@ class ProjectTile(FocusRing, QFrame):
 
 
 class ProjectsDialog(QDialog):
-    """Pinned projects first, then all projects (most recently updated first), searched on the server."""
+    """Pinned projects first, then all projects (newest first, or the order chosen), searched on the server."""
     queryChanged = pyqtSignal(str)
+    sortChanged = pyqtSignal(str)                    # the key of the order chosen (core.sorting)
     moreRequested = pyqtSignal()
     projectChosen = pyqtSignal(str)
     pinToggled = pyqtSignal(str, bool)
@@ -159,17 +167,23 @@ class ProjectsDialog(QDialog):
         self.links = links
         self.setObjectName("mfRoot")
         self.setWindowTitle("Mapflow projects")
+        if sys.platform == "darwin":
+            # macOS keeps a non-modal dialog at the level of the QGIS window, and this one went behind it as soon as
+            # it opened. A tool window floats above the QGIS window (and hides while QGIS is in the background).
+            self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setStyleSheet(stylesheet())
         self.resize(900, 640)
         self.current_id: Optional[str] = None
         self.pinned_ids: List[str] = []
         self.pinned: Dict[str, Project] = {}
+        self.home: Optional[Project] = None          # the default project, shown first as Home, as in Mapflow Web
         self.results: List[Project] = []
         self.total = 0
         self.loading = False
         self.loaded = False                          # a list answered: only then "No projects yet"
         self.failed_text = ""                        # why the last list did not load
         self.query = ""
+        self.sort_key = DEFAULT_SORT
         self.tiles: List[ProjectTile] = []
         self._columns = 0
 
@@ -203,7 +217,9 @@ class ProjectsDialog(QDialog):
         self._debounce.setInterval(300)
         self._debounce.timeout.connect(guarded(lambda: self.queryChanged.emit(self.search.text().strip())))
         self.search.textChanged.connect(guarded(lambda *_: self._debounce.start()))
-        outer.addWidget(self.search)
+        self.sort_button = SortButton(PROJECT_SORTS, DEFAULT_SORT)
+        self.sort_button.changed.connect(guarded(self._sort_chosen))
+        outer.addLayout(hbox(self.search, self.sort_button))
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -229,10 +245,21 @@ class ProjectsDialog(QDialog):
         outer.addLayout(foot)
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
 
+    def _sort_chosen(self, key: str) -> None:
+        self.sort_key = key
+        self.sortChanged.emit(key)
+
+    def set_sort(self, key: str) -> None:
+        """Show an order as chosen (the controller keeps it while QGIS runs), without asking for the list."""
+        self.sort_key = key
+        self.sort_button.set_current(key)
+
     # ---------- data in ----------
 
-    def set_state(self, current_id: Optional[str], pinned_ids: List[str]) -> None:
+    def set_state(self, current_id: Optional[str], pinned_ids: List[str], home: Optional[Project] = None) -> None:
         self.current_id, self.pinned_ids = current_id, list(pinned_ids)
+        if home is not None:
+            self.home = home
         self.set_note("info", "")
         self._render()
 
@@ -297,7 +324,8 @@ class ProjectsDialog(QDialog):
         for column in range(columns):
             grid.setColumnStretch(column, 1)
         for index, project in enumerate(projects):
-            tile = ProjectTile(project, project.id == self.current_id, project.id in self.pinned_ids)
+            tile = ProjectTile(project, project.id == self.current_id, project.id in self.pinned_ids,
+                               date="updated" if find(PROJECT_SORTS, self.sort_key).sort_by == "UPDATED" else "created")
             tile.clicked.connect(self.projectChosen.emit)
             tile.pinToggled.connect(self.pinToggled.emit)
             tile.shareRequested.connect(self.shareRequested.emit)
@@ -318,9 +346,15 @@ class ProjectsDialog(QDialog):
         self.tiles = []
         self._columns = self._column_count()
         needle = self.search.text().strip().lower()
-        pinned = [self.pinned[i] for i in self.pinned_ids if i in self.pinned
+        home = self.home or next((p for p in self.results if p.is_default), None)
+        pinned = [self.pinned[i] for i in self.pinned_ids if i in self.pinned and not self.pinned[i].is_default
                   and (not needle or needle in self.pinned[i].name.lower())]
-        rest = [p for p in self.results if p.id not in self.pinned_ids]
+        # Pinned ones are all here, not paged: they take the order the server gives the rest
+        pinned = arrange(pinned, find(PROJECT_SORTS, self.sort_key), lambda p: p.created, lambda p: p.updated,
+                         lambda p: p.name)
+        rest = [p for p in self.results if p.id not in self.pinned_ids and not p.is_default]
+        if home is not None and (not needle or needle in HOME.lower()):
+            self._section(HOME, [home])             # always first, whatever the order: not a project to sort
         if pinned:
             self._section("Pinned", pinned)
         if rest:

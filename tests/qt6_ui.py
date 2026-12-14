@@ -307,6 +307,39 @@ def _run():
     run.set_issues([Issue("area", "Choose an area")], False)
     check(not run.run_button.isEnabled(), "an issue disables Run")
 
+    # a model with several sources: one group for each, rows, a disabled row, an error, the cost of each source
+    from mapflow_next.ui.run_page import SourceGroupView
+    chosen_sources = recorder(run.sourceChosen)
+    zoomed_sources = recorder(run.sourceZoomChosen)
+    mine = ImageryRow(key="mosaic", title="My imagery", meta="Not available yet for a model with several images.",
+                      disabled=True)
+    provider = ImageryRow(key="provider:mapbox", title="Mapbox Satellite", meta="z18", price="Free",
+                          zooms=[17, 18, 19], zoom=18)
+    layer_row = ImageryRow(key="tile:l1", title="Tiles XYZ", meta="zoom 2–17", zooms=[2, 17], zoom=17,
+                           group="QGIS tile layers")
+    run.set_source_groups([SourceGroupView("before", [mine, provider, layer_row], "provider:mapbox"),
+                           SourceGroupView("after", [mine, provider, layer_row], None, "Choose imagery for after.")],
+                          "A hint")
+    run.set_cost(CostView(value="70 credits", by_source=["before: 10 credits", "after: 30 credits",
+                                                         "Processing: 30 credits"]), True)
+    spin()
+    check([t.text() for t in run.source_group_titles] == ["before", "after"]
+          and [len(rows_) for rows_ in run.source_group_rows] == [3, 3]
+          and not run.source_group_rows[0][0].isEnabled() and not run.find_link.isVisibleTo(run)
+          and run.cost_sources.text().count("\n") == 2,
+          "several sources: a group for each source, My imagery disabled, the cost of each source")
+    run.source_group_rows[1][1].clicked.emit()
+    from PyQt6.QtWidgets import QComboBox
+    zoom_box = run.source_group_rows[1][1].findChildren(QComboBox)[0]
+    zoom_box.setCurrentIndex(2)
+    zoom_box.activated.emit(2)
+    check(chosen_sources == [(1, "provider:mapbox")] and zoomed_sources == [(1, "provider:mapbox", 19)],
+          "a row of a group says which source it is for")
+    run.set_imagery(rows, "provider:mapbox")
+    spin()
+    check(not run.source_group_titles and run.find_link.isVisibleTo(run) and not run.groups_box.count(),
+          "one source again: the groups are gone and the search link is back")
+
 
 @step("tile login alert")
 def _tile_alert():
@@ -785,6 +818,43 @@ def _network():
               "a rejected token is reported as a sign-in problem")
     finally:
         server.shutdown()
+
+
+@step("the Sort menu, the Move dialog and the gallery reload on Qt 6")
+def _sort_move_gallery():
+    from mapflow_next.core.sorting import MOSAIC_SORTS
+    from mapflow_next.ui.gallery import GalleryDialog
+    from mapflow_next.ui.move_dialog import MoveDialog
+    from mapflow_next.ui.widgets import SortButton
+    button = SortButton(MOSAIC_SORTS, "newest")
+    changed = recorder(button.changed)
+    button.actions_by_key["largest"].trigger()
+    spin()
+    checked = [a.text() for a in button.menu().actions() if a.isChecked()]
+    check(changed == [("largest",)] and button.key == "largest" and checked == ["Largest first"],
+          f"a Sort menu item triggers on Qt 6 and is the one checked ({changed}, {checked})")
+    home = Project.from_api(dict(fixtures.PROJECT, id="home", isDefault=True), "me@example.com")
+    other = Project.from_api(dict(fixtures.PROJECT, id="p2", name="Harbor", isDefault=False), "me@example.com")
+    dialog = MoveDialog("Roofs", "p9", home=home)
+    more = recorder(dialog.moreRequested)
+    dialog.set_projects([other], 3)
+    dialog.list.setCurrentRow(1)
+    dialog.more_button.click()
+    spin()
+    check(dialog.list.item(0).text().startswith("Home") and dialog.chosen().id == "p2" and more == [(1,)],
+          f"the Move dialog lists Home first, chooses a project and asks for more on Qt 6 ({more})")
+    dialog.stop()
+    dialog.deleteLater()
+    from mapflow_next.core.models import Model
+    gallery = GalleryDialog(catalogue, LINKS)
+    catalogue.set_account_models([Model.from_api(fixtures.CUSTOM_SOLAR)])
+    try:
+        gallery.reload()
+        spin()
+        check("model:wd-custom-solar" in gallery.pictures, "the gallery reloads with a custom model's card on Qt 6")
+    finally:
+        catalogue.set_account_models([])
+        gallery.deleteLater()
 
 
 passed = sum(results)

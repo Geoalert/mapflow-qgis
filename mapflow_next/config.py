@@ -36,6 +36,7 @@ STATUS_INTERVAL_MS = 5_000        # balance and limits, while the Mapflow panel 
 STATUS_IDLE_INTERVAL_MS = 60_000  # …and while it is closed
 COST_DEBOUNCE_MS = 400            # wait for the form to settle before asking /cost
 PROCESSINGS_SEARCH_DEBOUNCE_MS = 400   # wait for typing to pause before the search goes to the server
+MOSAICS_SEARCH_DEBOUNCE_MS = 400       # the same for Find by name in My imagery
 TIMEOUT_S = 30
 RESULT_TIMEOUT_S = 600
 # An upload may be silent for an hour: the timer restarts while bytes move, so a slow, healthy one is not cut
@@ -96,7 +97,7 @@ class Links:
         return cls(web=web, my_data=f"{web}{MY_DATA_PATH}", top_up=f"{web}/account/balance",
                    ai_agent=f"{web}/#home-top", api_token=f"{web}/account/api", sign_up=web,
                    projects=f"{web}/en/projects", team=f"{web}/en/team", pricing=f"https://{domain}/pricing",
-                   docs=f"https://docs.{domain}/api/qgis_mapflow.html",
+                   docs=f"https://docs.{domain}/api/qgis_mapflow_next.html",
                    terms=f"https://{domain}/terms-of-use-en.pdf",
                    models_docs=f"https://docs.{domain}/userguides/pipelines.html",
                    custom_models=f"https://{domain}/custom-models")
@@ -145,13 +146,14 @@ class Config:
         return f"http://127.0.0.1:{REDIRECT_PORT}{REDIRECT_PATH}"
 
     @property
-    def token_config_name(self) -> str:
-        return f"mapflow_next_token_{self.env}"
+    def token_key(self) -> str:
+        """The plugin setting that keeps the API token (token sign-in)."""
+        return f"credentials/{self.env}/api_token"
 
     @property
     def refresh_token_key(self) -> str:
-        """Encrypted entry in the QGIS authentication database that keeps the browser sign-in."""
-        return f"mapflow_next/{self.env}/refresh_token"
+        """The plugin setting that keeps the refresh token (browser sign-in)."""
+        return f"credentials/{self.env}/refresh_token"
 
 
 def load_config(settings=None) -> Config:

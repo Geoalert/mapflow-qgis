@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 from qgis.PyQt.QtCore import QByteArray, QFile, QIODevice, QObject, QSaveFile, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtNetwork import QHttpMultiPart, QHttpPart, QNetworkReply, QNetworkRequest
-from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsNetworkAccessManager
+from qgis.core import Qgis, QgsMessageLog, QgsNetworkAccessManager
 
 from ..config import DOMAIN, PLUGIN_NAME, TIMEOUT_S, UPLOAD_TIMEOUT_S
 from ..core import guard
@@ -172,7 +172,7 @@ class Http(QObject):
         self.server = server.rstrip("/")
         self.domain = domain       # in place of the default one, in the addresses of server answers
         self.plugin_version = plugin_version
-        self.auth_config_id: Optional[str] = None     # API token: a Basic config in the QGIS auth database
+        self.basic_token: Optional[str] = None        # API token sign-in: the token, sent as `Basic <token>`
         self.bearer: Optional[str] = None             # browser sign-in: the current access token
         self._nam = QgsNetworkAccessManager.instance()
         self._pending: Dict[int, _Pending] = {}
@@ -311,16 +311,12 @@ class Http(QObject):
         request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                              QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         # Credentials go to the API's own scheme, host and port only, never to a preview or a presigned URL
-        authorize = bool(pending.allow_credentials and (self.bearer or self.auth_config_id)
+        authorize = bool(pending.allow_credentials and (self.bearer or self.basic_token)
                          and carries_credentials(_origin_of(url), self._api_origin))
         if authorize and self.bearer:
             request.setRawHeader(b"Authorization", f"Bearer {self.bearer}".encode())
         elif authorize:
-            result = QgsApplication.authManager().updateNetworkRequest(request, self.auth_config_id)
-            updated, request = result if isinstance(result, tuple) else (result, request)
-            if not updated:
-                QgsMessageLog.logMessage(f"Auth config {self.auth_config_id} was not applied to "
-                                         f"{without_query(url.toString())}", PLUGIN_NAME, Qgis.MessageLevel.Warning)
+            request.setRawHeader(b"Authorization", f"Basic {self.basic_token}".encode())
         if pending.data is not None:
             request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader,
                               "application/x-www-form-urlencoded" if pending.form else "application/json")
