@@ -279,6 +279,11 @@ class DataProvider:
         return self.prices.get(int(zoom), 0.0) if zoom is not None else 0.0
 
 
+# Esri Wayback is a row of `/user/status` › `dataProviders`, but Mapflow refuses it as a basemap (`dataProvider`): a
+# release goes only as `imagerySearch` (spec/002_G_esri_wayback.md § The provider row).
+ESRI_WAYBACK = "esri_wayback"
+
+
 @dataclass
 class UserStatus:
     billing: BillingType = BillingType.area
@@ -301,6 +306,8 @@ class UserStatus:
         providers, seen = [], set()
         for item in data.get("dataProviders") or []:
             provider = DataProvider.from_api(item)
+            if provider.name.lower() == ESRI_WAYBACK:
+                continue
             if provider.name and provider.name not in seen:
                 seen.add(provider.name)
                 providers.append(provider)

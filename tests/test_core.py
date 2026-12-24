@@ -12,8 +12,8 @@ from mapflow_next.core.scenarios import Catalogue, match_model, resolve, scenari
 from mapflow_next.config import RESOURCES, Config, Links, load_config
 from mapflow_next.core import oauth
 
-from .fixtures import (BUILDINGS, FOREST, MULTI, ROADS, OPEN_DATA, MAPBOX, PROJECT, STATUS, planned_json,
-                       processing_json)
+from .fixtures import (ARCGIS, BUILDINGS, ESRI_WAYBACK, FOREST, MULTI, ROADS, OPEN_DATA, MAPBOX, PROJECT, STATUS,
+                       planned_json, processing_json)
 
 
 def test_model_prices_and_options():
@@ -108,6 +108,14 @@ def test_status_and_providers():
     assert mapbox.zooms == [17, 18, 19]
     assert mapbox.nearest_zoom(20) == 19 and mapbox.nearest_zoom(None) == 19
     assert mapbox.price_at(18) == 3
+
+
+def test_esri_wayback_is_not_a_basemap():
+    """spec/002_G § The provider row: Mapflow lists Esri Wayback with the basemaps and refuses it as `dataProvider`,
+    so the run form never offers it as one, whatever its place in the list and the case of its name."""
+    assert [p.name for p in UserStatus.from_api(STATUS).data_providers] == ["mapbox", "arcgis"]
+    first = dict(STATUS, dataProviders=[dict(ESRI_WAYBACK, name="ESRI_Wayback"), ARCGIS])
+    assert [p.name for p in UserStatus.from_api(first).data_providers] == ["arcgis"]
 
 
 def test_project_roles():
