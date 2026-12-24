@@ -43,6 +43,9 @@ MAPBOX = {"id": "dp-1", "name": "mapbox", "displayName": "Mapbox Satellite",
 # Prices as Mapflow sends them: derived from tile counts, so not round
 ARCGIS = {"id": "dp-2", "name": "arcgis", "displayName": "ArcGIS World Imagery",
           "price": [{"zoom": 18, "priceSqKm": 2.1309329194574795}, {"zoom": 19, "priceSqKm": 8.523731677829918}]}
+# Esri Wayback as Mapflow lists it since backend V127 (December 2026): a default provider of every account, with no
+# price and no preview. Mapflow refuses it as a basemap (spec/002_G_esri_wayback.md § The provider row).
+ESRI_WAYBACK = {"id": "dp-3", "name": "esri_wayback", "displayName": "Esri Wayback", "price": []}
 
 # The options' descriptions come here, in models[].blocks[]: the project's workflowDefs have them empty
 # Models made for an account, as /user/status lists them since it marks each model's `kind` (the shape of the
@@ -60,7 +63,8 @@ CUSTOM_ROOFS = {"id": "wd-custom-roofs", "name": "[custom] Roofs test site", "de
 LAB_POOLS = {"id": "wd-lab-pools", "name": "Swimming pools", "description": "Custom model: swimming pools.",
              "kind": "lab", "pricePerSqKm": 10, "blocks": []}
 
-STATUS = {"billingType": "CREDITS", "remainingCredits": 1240, "remainingArea": 0, "dataProviders": [MAPBOX, ARCGIS],
+STATUS = {"billingType": "CREDITS", "remainingCredits": 1240, "remainingArea": 0,
+          "dataProviders": [MAPBOX, ARCGIS, ESRI_WAYBACK],
           "searchDataProviders": [{"name": "maxar"}], "reviewWorkflowEnabled": False, "maxAoisPerProcessing": 10,
           "models": [BUILDINGS, FOREST, ROADS]}
 
