@@ -47,6 +47,22 @@ ARCGIS = {"id": "dp-2", "name": "arcgis", "displayName": "ArcGIS World Imagery",
 # price and no preview. Mapflow refuses it as a basemap (spec/002_G_esri_wayback.md § The provider row).
 ESRI_WAYBACK = {"id": "dp-3", "name": "esri_wayback", "displayName": "Esri Wayback", "price": []}
 
+# Esri Wayback's WMTSCapabilities.xml, cut to four layers and out of date order as Esri lists them: newest first is
+# the plugin's own order. The last layer has no release number in its address and is left out.
+WAYBACK_CAPABILITIES = """<?xml version="1.0" encoding="UTF-8"?><Capabilities><Contents>
+<Layer><ows:Title>World Imagery (Wayback 2018-06-27)</ows:Title> <ows:Identifier>WB_2018_R08</ows:Identifier>
+<Style isDefault="true"><ows:Title>Default</ows:Title></Style><ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/48232/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2025-03-20)</ows:Title> <ows:Identifier>WB_2025_R03</ows:Identifier>
+<ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/22252/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2014-02-20)</ows:Title> <ows:Identifier>WB_2014_R01</ows:Identifier>
+<ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/10/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2020-01-08)</ows:Title> <ows:Identifier>WB_2020_R01</ows:Identifier>
+</Layer>
+</Contents></Capabilities>"""
+
 # The options' descriptions come here, in models[].blocks[]: the project's workflowDefs have them empty
 # Models made for an account, as /user/status lists them since it marks each model's `kind` (the shape of the
 # production answer of December 2026: a "[custom]" tag in the name, the display name may differ, the zoom range in

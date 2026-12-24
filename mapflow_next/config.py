@@ -57,6 +57,19 @@ SEARCH_PAGE_SIZE = 50
 MOSAICS_PAGE_SIZE = 50              # My imagery collections listed at a time ("Show more" for the next)
 MIN_BILLED_AREA_KM2 = 1.0         # areas under 1 km² are billed as 1 km²
 
+# Esri Wayback (spec/002_G § Finding the images of an area): Esri's hosts stall more often than they fail. A stalled
+# connection is given up early and tried again; Esri down gives its error in under a minute.
+WAYBACK_RELAY_PATH = "/api/wayback-metadata"   # Mapflow Web's relay to Esri's metadata service
+WAYBACK_RELEASES_TIMEOUT_S = 15    # the release list answers in ~2 s, and sometimes hangs for a minute
+WAYBACK_RELEASES_ATTEMPTS = 3
+WAYBACK_TILEMAP_TIMEOUT_S = 6      # mostly the connection hangs; a new one answers in under a second
+WAYBACK_TILEMAP_ATTEMPTS = 3       # one on each host
+WAYBACK_CHAIN_TIMEOUT_S = 90       # the whole chain of a point: up to ~50 s in tests
+WAYBACK_METADATA_TIMEOUT_S = 45    # a release's first query can take ~30 s, a repeat 0.3 s
+WAYBACK_METADATA_RETRIES = 2
+WAYBACK_MAX_METADATA_REQUESTS = 6  # at a time; the date a run waits for goes first
+WAYBACK_QUIET_MS = 15_000          # this long without an answer from Esri, and the search counts as finished
+
 # Browser sign-in: Mapflow's public OAuth2 client for QGIS (the one the current plugin uses).
 # The client accepts one redirect address, so the plugin listens there for the sign-in code and
 # then sends the browser on to Mapflow Web.
@@ -132,6 +145,11 @@ class Config:
     @property
     def my_data_url(self) -> str:
         return f"{self.web_url}{MY_DATA_PATH}"
+
+    @property
+    def wayback_relay_url(self) -> str:
+        """Where the capture dates of Esri Wayback are asked: Mapflow Web's relay, which follows the domain."""
+        return f"{self.web_url}{WAYBACK_RELAY_PATH}"
 
     @property
     def oidc(self) -> str:
