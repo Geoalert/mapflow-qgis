@@ -3,6 +3,7 @@ results on the map, plus imagery search, the gallery and sign-out. Saves screens
 
     python3 -m tests.e2e_flow [screenshot-folder]
 """
+import gc
 import json
 import os
 import sys
@@ -20,7 +21,7 @@ from .qgis_env import FakeIface, start_qgis, wait_until
 
 APP = start_qgis()
 
-from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer, QUrl, pyqtSlot  # noqa: E402
+from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSlot  # noqa: E402
 from qgis.PyQt.QtGui import QDesktopServices, QPainter  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QAction, QSlider, QToolBar, QToolButton  # noqa: E402
@@ -896,7 +897,7 @@ def check_split_map(iface, plugin):
     """The results of change detection split the map: the older image left of a line, the newer one right of it, as
     in Mapflow Web (spec/002_G § Change detection: any two sources, the older first)."""
     from qgis.core import QgsRasterLayer
-    from qgis.gui import QgsLayerTreeMapCanvasBridge
+    from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapToolPan
     from mapflow_next.core.models import Processing
     results, controller, canvas = plugin.services[4], plugin.controller, iface.canvas
     layers, compare, project = results.layers, controller.compare, QgsProject.instance()
@@ -906,6 +907,10 @@ def check_split_map(iface, plugin):
     saved_tile_raster, saved_flags = layers.tile_raster, canvas.renderFlag()
     bridge = QgsLayerTreeMapCanvasBridge(project.layerTreeRoot(), canvas)
     iface.window.show()
+    # The layers of the checks before: a result's colour is random, and could pass for one of the images
+    others = [node for node in project.layerTreeRoot().findLayers() if node.itemVisibilityChecked()]
+    for node in others:
+        node.setItemVisibilityChecked(False)
 
     def source(index, name, day):
         return {"index": index, "label": f"image{index + 1}", "sourceType": "imagerySearch",
@@ -996,6 +1001,34 @@ def check_split_map(iface, plugin):
             drawn()
             sides = side(middle - 60), side(middle + 60)
             check(sides == ("older", "newer"), f"SPLIT: …also when the map is {text} ({sides})")
+        # drag the map with the pan tool: the canvas shifts its scene until the button is released
+        tool, view = canvas.mapTool(), canvas.viewport()
+        pan = QgsMapToolPan(canvas)
+        canvas.setMapTool(pan)
+        for dx in (120, -120):
+            start = QPoint(middle, 100)
+            QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=start)
+            for part in (dx // 2, dx):
+                APP.sendEvent(view, mouse_move(view, start + QPoint(part, 0)))
+            sides = side(middle - 20), side(middle + 20)
+            check(sides == ("older", "newer"), f"SPLIT: …and while it is dragged by {dx} px ({sides})")
+            QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=start + QPoint(dx, 0))
+            drawn()
+        canvas.setMapTool(tool) if tool else canvas.unsetMapTool(pan)
+
+        # a finished rendering goes at once, with its picture
+        gone = []
+        gc.disable()
+        try:
+            for _ in range(3):
+                canvas.refresh()
+                wait_until(lambda: compare._job is not None, 5)
+                compare._job.destroyed.connect(lambda *_: gone.append(1))
+                drawn()
+            check(wait_until(lambda: len(gone) == 3, 3), f"SPLIT: a finished rendering is freed ({len(gone)} of 3)")
+        finally:
+            gc.enable()
+
         size = iface.window.size()
         iface.window.resize(1000, 700)
         wait_until(lambda: canvas.width() != width, 3)
@@ -1026,6 +1059,34 @@ def check_split_map(iface, plugin):
               and side(middle - 60) == "older" and side(middle + 60) == "newer",
               "…“Show on map” splits it again, with both images on")
 
+        # another result of the same place, added later, lies over this one
+        green, grey = (60, 200, 60), (120, 120, 120)
+        images.update({"older-4": plain_image(folder, "older-4", green),
+                       "newer-4": plain_image(folder, "newer-4", grey)})
+        check(load("change-4", [source(0, "older-4", "2015-01-01"), source(1, "newer-4", "2016-01-01")])
+              and wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle + 60) not in ("older", "newer"),
+              "SPLIT: a second result of the same place is split between its own images")
+        controller.show_on_map("change-1")
+        wait_until(lambda: compare.is_shown, 5)
+        drawn()
+        sides = side(middle - 60), side(middle + 60)
+        check(sides == ("older", "newer") and texts() == ["14 Oct 2013", "1 Mar 2026"],
+              f"…“Show on map” of the first one shows its own images under its dates ({sides}, {texts()})")
+        check(len(layers.layers_for("change-1")) == 3 and len(layers.layers_for("change-4")) == 3
+              and all(project.layerTreeRoot().findLayer(layer.id()) for layer in layers.layers_for("change-1")),
+              "…and no layer is lost")
+
+        # the older image dragged over the newer one
+        older, newer = layers.compared_layers("change-1")
+        node = project.layerTreeRoot().findLayer(older.id())
+        node.parent().insertChildNode(0, node.clone())
+        node.parent().removeChildNode(node)
+        check(wait_until(lambda: not compare.is_shown, 5), "SPLIT: with the older image on top, the map is not split")
+        controller.show_on_map("change-1")
+        check(wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle - 60) == "older"
+              and side(middle + 60) == "newer", "…“Show on map” puts the newer one on top again")
+        older, newer = layers.compared_layers("change-1")
+
         # other results end it, and so does removing an image
         check(load("change-2", []) and not compare.is_open, "SPLIT: the results of another model end the split")
         controller.show_on_map("change-1")
@@ -1044,8 +1105,10 @@ def check_split_map(iface, plugin):
         compare.close()
         canvas.setRotation(0)
         layers.tile_raster = saved_tile_raster
-        for name in ("change-1", "change-2", "change-3"):
+        for name in ("change-1", "change-2", "change-3", "change-4"):
             layers.remove(layers.layers_for(name))
+        for node in others:
+            node.setItemVisibilityChecked(True)
         bridge.deleteLater()
         canvas.setRenderFlag(saved_flags)
         QCoreApplication.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)

@@ -213,6 +213,28 @@ class MapLayers:
             if node is not None:
                 node.setItemVisibilityCheckedParentRecursive(True)
 
+    def raise_compared(self, pair: Tuple[QgsMapLayer, QgsMapLayer], processing_id: str) -> None:
+        """Put the layers of a change detection result on top of the Mapflow group, as when they were added, if one
+        of its images is covered: by the older one, or by an image of other results or a preview that is switched
+        on. The map would show that one under the dates of this result."""
+        root = self.project.layerTreeRoot()
+        order = [layer for layer in root.layerOrder() if layer is not None]
+        older, newer = pair
+        covering = [layer for layer in order[:order.index(older)]
+                    if isinstance(layer, QgsRasterLayer) and layer is not newer
+                    and root.findLayer(layer.id()).isVisible()
+                    and (layer.customProperty(PROCESSING_PROPERTY) or layer.customProperty(PREVIEW_PROPERTY))]
+        if not covering and order.index(newer) < order.index(older):
+            return
+        # The images of the same results added twice stay under this pair
+        own = [layer for layer in order if layer.customProperty(PROCESSING_PROPERTY) == processing_id
+               and not isinstance(layer, QgsRasterLayer)]
+        for layer in reversed([*own, newer, older]):
+            node = root.findLayer(layer.id())
+            # The copy first: a layer that is in no group leaves the project
+            self.group().insertChildNode(0, node.clone())
+            node.parent().removeChildNode(node)
+
     def previews(self, key: Optional[str]) -> List[QgsMapLayer]:
         """The preview layers showing one imagery source (see PREVIEW_PROPERTY)."""
         if not key:

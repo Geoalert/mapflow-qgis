@@ -44,7 +44,15 @@ class _OlderSide(QgsMapCanvasItem):
 
     @guarded(default=QRectF())
     def boundingRect(self) -> QRectF:
-        return QRectF(0, 0, self.line, self.canvas.height())
+        """More than the left side: the canvas drags the map by shifting its whole scene, this item with it, and
+        `_side` has to reach the left edge and the line all the time."""
+        width, height = self.canvas.width(), self.canvas.height()
+        return QRectF(-width, -height, 3 * width, 3 * height)
+
+    def _side(self) -> QRectF:
+        """The part of the scene that is now left of the line."""
+        corner = self.canvas.mapToScene(0, 0)
+        return QRectF(corner.x(), corner.y(), self.line, self.canvas.height())
 
     @guarded
     def updatePosition(self) -> None:
@@ -70,7 +78,7 @@ class _OlderSide(QgsMapCanvasItem):
     def paint(self, painter, *_args) -> None:
         if painter is None:
             return
-        side = self.boundingRect()
+        side = self._side()
         painter.save()
         try:
             painter.setClipRect(side)
@@ -111,7 +119,7 @@ class MapCompare(QObject):
     @property
     def is_shown(self) -> bool:
         """Split now. An open comparison waits, unsplit, while one of its images is switched off in the Layers
-        panel: both sides would show the same."""
+        panel, or while the older one lies over the newer: both sides would show the same."""
         return self.side is not None and self.side.isVisible()
 
     # ---------- open and close ----------
@@ -209,8 +217,9 @@ class MapCompare(QObject):
     def _update_shown(self) -> None:
         if not self.is_open:
             return
-        on = {layer.id() for layer in self.canvas.layers()}
-        shown = set(self.pair) <= on
+        on = [layer.id() for layer in self.canvas.layers()]         # the upper one first
+        older, newer = self.pair
+        shown = older in on and newer in on and on.index(newer) < on.index(older)
         self.side.setVisible(shown)
         if not shown:
             self._cancel_job()
@@ -254,6 +263,9 @@ class MapCompare(QObject):
             self._job = None
         elif job in self._ending:
             self._ending.remove(job)
+        # The connection to this slot and the job keep each other alive: without this, every picture of the map
+        # stays in memory until Python looks for such cycles
+        job.deleteLater()
 
     def _cancel_job(self) -> None:
         self._preview.stop()

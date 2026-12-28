@@ -1950,6 +1950,7 @@ class Controller(QObject):
         if pair is None:
             self.compare.close()
             return
+        self.layers.raise_compared(pair, processing_id)
         self.layers.switch_on(pair)
         self.compare.open(*pair, tuple(layer.customProperty(config.CAPTION_PROPERTY) for layer in pair))
 
