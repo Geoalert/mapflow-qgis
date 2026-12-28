@@ -15,6 +15,10 @@ FILES, TILES = "file", "tiles"        # how results arrive: GeoPackage files or 
 PROCESSING_PROPERTY = "mapflow_next/processing_id"
 # Set on an imagery preview layer: which source it shows ("mosaic:<id>", "provider:<name>", "catalog:<id>")
 PREVIEW_PROPERTY = "mapflow_next/preview"
+# Set on the two images of a change detection result: which side of the split map each is (OLDER or NEWER), and
+# what the map calls it. On the layers, so the split can be opened again, also in a project saved with them.
+COMPARE_PROPERTY, CAPTION_PROPERTY = "mapflow_next/compare", "mapflow_next/compare_caption"
+OLDER, NEWER = "older", "newer"
 
 # The default domain of every Mapflow address, and the one the QGIS variable `mapflow_ru` switches to. These are the
 # only places in the plugin code with an address of either: every link comes from `Config.links`.

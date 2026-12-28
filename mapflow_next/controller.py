@@ -28,6 +28,7 @@ from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_m
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .qgis_bridge import aoi as aoi_tools
 from .qgis_bridge import message_bar
+from .qgis_bridge.compare import MapCompare
 from .qgis_bridge.draw_tool import PolygonDrawTool
 from .qgis_bridge.layers import MapLayers, bounds_extent
 from .qgis_bridge import rasters, updates
@@ -48,6 +49,7 @@ from .ui.rename_dialog import RenameDialog
 from .ui.run_page import CostView, ImageryRow, SourceGroupView
 from .ui.settings_dialog import SettingsDialog
 from .ui.tile_login_alert import ask_tile_login
+from .ui.split_line import SplitLine
 from .ui.start_page import plain, scenario_pixmap
 
 VECTOR_FILTER = "Vector files (*.geojson *.json *.gpkg *.shp *.kml *.kmz *.gml);;All files (*)"
@@ -67,6 +69,7 @@ class Controller(QObject):
         super().__init__(parent)
         self.iface, self.content, self.session, self.processings = iface, content, session, processings
         self.imagery, self.results, self.layers, self.api = imagery, results, layers, api
+        self.compare = MapCompare(iface.mapCanvas(), SplitLine)    # the split map of a change detection result
         self.catalogue, self.settings = catalogue, settings
         self.draft = RunDraft()
         self.aoi_layer: Optional[QgsVectorLayer] = None
@@ -182,7 +185,7 @@ class Controller(QObject):
 
         page = c.processings
         page.addToMap.connect(self.add_to_map)
-        page.zoomTo.connect(guarded(lambda pid: self.layers.zoom_to(self.layers.layers_for(pid))))
+        page.zoomTo.connect(self.show_on_map)
         page.saveGeojson.connect(self.save_geojson)
         page.restart.connect(self.restart)
         page.rename.connect(self.rename)
@@ -297,6 +300,7 @@ class Controller(QObject):
         self._watch_layer(None)
         self._unwatch_tile_layers()
         self.stop_drawing()
+        self.compare.stop()
         for name in ("gallery", "projects_dialog", "mosaic_picker"):
             window = getattr(self, name)
             setattr(self, name, None)               # a late callback finds no window
@@ -1931,7 +1935,23 @@ class Controller(QObject):
         name = processing.name if processing else "Results"
         where = "" if self.results.mode == "tiles" else f" Files are in {self.results.output_dir}."
         self.notify(f"“{name}” is on the map, in the Mapflow group.{where}", Qgis.MessageLevel.Success)
+        self.compare_images(processing_id)
         self.render_processings()
+
+    @guarded
+    def show_on_map(self, processing_id: str) -> None:
+        self.layers.zoom_to(self.layers.layers_for(processing_id))
+        self.compare_images(processing_id)
+
+    def compare_images(self, processing_id: str) -> None:
+        """The map now shows this processing. For change detection it is split between the two images, as in
+        Mapflow Web; for another one, a split that an earlier processing left ends."""
+        pair = self.layers.compared_layers(processing_id)
+        if pair is None:
+            self.compare.close()
+            return
+        self.layers.switch_on(pair)
+        self.compare.open(*pair, tuple(layer.customProperty(config.CAPTION_PROPERTY) for layer in pair))
 
     @guarded
     def on_results_failed(self, processing_id: str, text: str) -> None:

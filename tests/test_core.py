@@ -3048,6 +3048,27 @@ def test_processing_output_sources_are_parsed_in_index_order():
     assert "rasterLogin" not in repr(processing) and "p'" not in repr(second.info)
 
 
+def test_change_detection_is_two_sources_older_first():
+    """spec/002_G § Change detection: any two sources, whatever their labels."""
+    data = _multi_processing_json()
+    before, after = Processing.from_api(data).compared
+    assert (before.index, after.index) == (0, 1) and (before.caption, after.caption) == ("Before", "After")
+    # Esri Wayback: named by the capture date
+    for source, day in ((data["sources"][1], "2013-10-14"), (data["sources"][0], "2026-03-01")):
+        source["label"] = None
+        source["sourceParams"] = {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["1"], "zoom": 17,
+                                                    "acquisitionDate": day}}
+    assert [source.caption for source in Processing.from_api(data).compared] == ["14 Oct 2013", "1 Mar 2026"]
+    data["sources"][0]["sourceParams"]["imagerySearch"]["acquisitionDate"] = "no date"
+    assert [source.caption for source in Processing.from_api(data).compared] == ["14 Oct 2013", "Image 2"]
+    # the labels win over the order
+    data["sources"][0]["label"], data["sources"][1]["label"] = "before", "after"
+    assert [source.index for source in Processing.from_api(data).compared] == [1, 0]
+    assert Processing.from_api(processing_json("p1", "OK", 100)).compared == []
+    data["sources"].append(dict(data["sources"][0], index=2))
+    assert Processing.from_api(data).compared == []
+
+
 def test_processing_without_sources_counts_as_one():
     data = processing_json("p1", "OK", 100)
     data["rasterLayer"] = {"id": "r", "tileUrl": "https://t.example/{z}/{x}/{y}", "tileJsonUrl": "https://t.example/j"}

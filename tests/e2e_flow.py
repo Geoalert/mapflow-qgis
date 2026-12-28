@@ -872,6 +872,194 @@ def check_search_presets_and_types(page, plugin, state):
           "TOO LARGE: the next search clears the message and its button")
 
 
+def plain_image(folder, name, color, box=(37.59, 55.74, 37.62, 55.76)):
+    """A GeoTIFF of one colour with a darker grid, in the place of a processing's imagery tiles."""
+    import numpy
+    from osgeo import gdal, osr
+    west, south, east, north = box
+    path = str(Path(folder) / f"{name}.tif")
+    data = gdal.GetDriverByName("GTiff").Create(path, 300, 200, 3, gdal.GDT_Byte)
+    data.SetGeoTransform((west, (east - west) / 300, 0, north, 0, -(north - south) / 200))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    data.SetProjection(srs.ExportToWkt())
+    for band, value in enumerate(color, 1):
+        pixels = numpy.full((200, 300), value, dtype=numpy.uint8)
+        pixels[::25, :] = pixels[:, ::25] = value // 2
+        data.GetRasterBand(band).WriteArray(pixels)
+        data.GetRasterBand(band).SetColorInterpretation(gdal.GCI_RedBand + band - 1)
+    data = None
+    return path
+
+
+def check_split_map(iface, plugin):
+    """The results of change detection split the map: the older image left of a line, the newer one right of it, as
+    in Mapflow Web (spec/002_G § Change detection: any two sources, the older first)."""
+    from qgis.core import QgsRasterLayer
+    from qgis.gui import QgsLayerTreeMapCanvasBridge
+    from mapflow_next.core.models import Processing
+    results, controller, canvas = plugin.services[4], plugin.controller, iface.canvas
+    layers, compare, project = results.layers, controller.compare, QgsProject.instance()
+    folder = tempfile.mkdtemp(prefix="mapflow-split-")
+    red, blue = (200, 60, 60), (60, 60, 200)
+    images = {"older": plain_image(folder, "older", red), "newer": plain_image(folder, "newer", blue)}
+    saved_tile_raster, saved_flags = layers.tile_raster, canvas.renderFlag()
+    bridge = QgsLayerTreeMapCanvasBridge(project.layerTreeRoot(), canvas)
+    iface.window.show()
+
+    def source(index, name, day):
+        return {"index": index, "label": f"image{index + 1}", "sourceType": "imagerySearch",
+                "rasterLayer": {"id": name, "tileUrl": name, "tileJsonUrl": ""},
+                "sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["1"], "zoom": 17,
+                                                   "acquisitionDate": day}}}
+
+    def load(name, sources):
+        data = fixtures.processing_json(name, "OK", 100, name=f"Changes · {name}")
+        data["sources"] = sources
+        results.add_to_map(Processing.from_api(data))
+        return wait_until(lambda: name in results.in_map() and not results.is_busy(name), 10)
+
+    def drawn():
+        """Draw the map again and wait for both sides: a refresh starts late, so "not drawing" alone says nothing."""
+        refreshed = []
+        canvas.mapCanvasRefreshed.connect(lambda: refreshed.append(1))
+        canvas.refresh()
+        return wait_until(lambda: refreshed and not canvas.isDrawing() and compare._job is None, 15)
+
+    def side(x, y=None):
+        """Which image the map shows at a pixel: "older", "newer" or something else."""
+        color = canvas.grab().toImage().pixelColor(x, canvas.height() * 3 // 4 if y is None else y)
+        r, b = color.red(), color.blue()
+        return "older" if r > b * 2 else "newer" if b > r * 2 else color.name()
+
+    def texts():
+        return [caption.text() for caption in compare.captions if caption.isVisible()]
+
+    try:
+        layers.tile_raster = lambda url, name, *_: QgsRasterLayer(images[url], name, "gdal")
+        check(load("change-1", [source(1, "newer", "2026-03-01"), source(0, "older", "2013-10-14")])
+              and wait_until(lambda: compare.is_shown, 5), "SPLIT: the results of change detection split the map")
+        drawn()
+        middle, width = compare.line_x(), canvas.width()
+        check(middle == round(width / 2) and side(middle - 60) == "older" and side(middle + 60) == "newer",
+              f"…the older image is left of the line, the newer one right ({side(middle - 60)}, {side(middle + 60)})")
+        check(texts() == ["14 Oct 2013", "1 Mar 2026"], f"…each side is named by its capture date ({texts()})")
+        order = [layer.name() for layer in project.layerTreeRoot().layerOrder()
+                 if layer.customProperty("mapflow_next/processing_id") == "change-1"]
+        check(len(order) == 3 and order[1].endswith("· 1 Mar 2026") and order[2].endswith("· 14 Oct 2013"),
+              f"…the results are over both images, the newer one over the older ({order})")
+        shot(iface.window, "20-split-map")
+
+        # the results are drawn on both sides
+        polygon = layers.compared_layers("change-1")
+        vector = next(layer for layer in layers.layers_for("change-1") if layer not in polygon)
+        from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
+        vector.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "#00ff00",
+                                                                               "outline_color": "#00ff00"})))
+        vector.triggerRepaint()
+        canvas.setExtent(vector.extent())
+        canvas.refresh()
+        drawn()
+        picture = canvas.grab().toImage()
+        green = [x for x in range(0, width, 2)
+                 if any(picture.pixelColor(x, y).name() == "#00ff00" for y in range(60, canvas.height(), 10))]
+        check(any(x < middle - 20 for x in green) and any(x > middle + 20 for x in green),
+              "SPLIT: the results are on both sides of the line")
+        controller.show_on_map("change-1")
+        wait_until(lambda: compare.is_shown, 5)
+        drawn()
+
+        # drag the handle
+        handle = compare.line
+        at = handle.rect().center()
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=at)
+        for x in (middle - 100, middle - 200):
+            local = handle.mapFrom(canvas, handle.mapTo(canvas, at))
+            local.setX(local.x() + x - compare.line_x())
+            APP.sendEvent(handle, mouse_move(handle, local))
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=at)
+        check(abs(compare.line_x() - (middle - 200)) <= 1 and side(middle - 60) == "newer"
+              and side(middle - 260) == "older",
+              f"SPLIT: the border follows the handle ({compare.line_x()} from {middle})")
+        compare.move_line(4)
+        check(texts() == ["1 Mar 2026"], f"…a caption without room on its side goes ({texts()})")
+        compare.move_line(-50)
+        check(compare.line_x() == 0 and compare.line.isVisible(), "…the line stops at the edge of the map")
+        compare.move_line(middle)
+        check(canvas.childAt(middle - 60, canvas.height() // 2) is canvas.viewport(),
+              "…beside the line the mouse goes to the map, so the map tools work on both sides")
+
+        # move, zoom, turn
+        for text, change in (("zoomed", lambda: canvas.zoomByFactor(0.5)), ("turned", lambda: canvas.setRotation(30)),
+                             ("turned back", lambda: canvas.setRotation(0))):
+            change()
+            drawn()
+            sides = side(middle - 60), side(middle + 60)
+            check(sides == ("older", "newer"), f"SPLIT: …also when the map is {text} ({sides})")
+        size = iface.window.size()
+        iface.window.resize(1000, 700)
+        wait_until(lambda: canvas.width() != width, 3)
+        drawn()
+        check(compare.line_x() == round(canvas.width() * compare.share)
+              and compare.line.height() == canvas.height(), "SPLIT: the line follows the size of the map")
+        iface.window.resize(size)
+        wait_until(lambda: canvas.width() == width, 3)
+
+        # one image off in the Layers panel
+        older, newer = layers.compared_layers("change-1")
+        node = project.layerTreeRoot().findLayer(newer.id())
+        node.setItemVisibilityChecked(False)
+        check(wait_until(lambda: not compare.is_shown, 5) and not compare.line.isVisible() and texts() == [],
+              "SPLIT: with one image switched off, the map is not split")
+        node.setItemVisibilityChecked(True)
+        check(wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle - 60) == "older"
+              and compare.line.isVisible(), "…and it is again when the image is on")
+
+        # close it, and open it again from the card
+        compare.close_button.click()
+        drawn()
+        check(not compare.is_open and side(middle - 60) == "newer" and len(layers.layers_for("change-1")) == 3,
+              "SPLIT: ✕ brings one map back, and the layers stay")
+        node.setItemVisibilityChecked(False)
+        plugin.dock.content.processings.zoomTo.emit("change-1")
+        check(wait_until(lambda: compare.is_shown, 5) and node.isVisible() and drawn()
+              and side(middle - 60) == "older" and side(middle + 60) == "newer",
+              "…“Show on map” splits it again, with both images on")
+
+        # other results end it, and so does removing an image
+        check(load("change-2", []) and not compare.is_open, "SPLIT: the results of another model end the split")
+        controller.show_on_map("change-1")
+        check(compare.is_open and wait_until(lambda: compare.is_shown, 5), "…and “Show on map” brings it back")
+        canvas.refresh()                                   # the image goes while the map is drawn
+        project.removeMapLayer(older.id())
+        check(not compare.is_open and layers.compared_layers("change-1") is None,
+              "SPLIT: it ends when one of its images is removed")
+        canvas.refresh()
+        drawn()
+        older_only = [source(0, "older", "2013-10-14"), source(1, "newer", "2026-03-01")]
+        older_only[1]["rasterLayer"] = None
+        check(load("change-3", older_only) and not compare.is_open,
+              "SPLIT: with one image missing from the answer, the results load on one map")
+    finally:
+        compare.close()
+        canvas.setRotation(0)
+        layers.tile_raster = saved_tile_raster
+        for name in ("change-1", "change-2", "change-3"):
+            layers.remove(layers.layers_for(name))
+        bridge.deleteLater()
+        canvas.setRenderFlag(saved_flags)
+        QCoreApplication.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)
+        canvas.setLayers([])
+
+
+def mouse_move(widget, pos):
+    """A mouse move with the left button down, on Qt 5 and Qt 6."""
+    from qgis.PyQt.QtCore import QPointF
+    from qgis.PyQt.QtGui import QMouseEvent
+    return QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(widget.mapToGlobal(pos)),
+                       Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+
+
 def check_results_loading_flag(iface, plugin):
     """spec/006 § The guard: the "loading" flag of a processing is cleared on every way out of a load, the
     synchronous start and the `on_error` fallbacks included. An exception is reported once, the user is told
@@ -7001,6 +7189,7 @@ def main():
     check_the_guard(iface, plugin, url, settings, state)
     check_result_conversion(iface, plugin)
     check_conversion_layer_names()
+    check_split_map(iface, plugin)
     check_results_loading_flag(iface, plugin)
     check_virtual_guard(iface, plugin)
     check_paint_guard(iface, plugin)

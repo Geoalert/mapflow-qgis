@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -517,6 +517,14 @@ class Message:
     text: str = ""
 
 
+def _day(value: Any) -> Optional[date]:
+    """A `YYYY-MM-DD` date; None for anything else."""
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class SourceInfo:
     """What imagery a processing ran on, normalised from the v2 `params.sourceParams` shape."""
@@ -527,6 +535,7 @@ class SourceInfo:
     image_ids: List[str] = field(default_factory=list)
     url: str = field(default="", repr=False)    # custom: the tile address the processing was started with
     source_type: str = ""                       # custom: XYZ | TMS | QUADKEY
+    acquired: Optional[date] = None             # catalog: the capture date sent with the run (Esri Wayback)
 
     @property
     def host(self) -> str:
@@ -554,7 +563,7 @@ class SourceInfo:
         if source.get("imagerySearch"):
             p = source["imagerySearch"]
             return cls("catalog", provider=p.get("dataProvider") or "", zoom=zoom(p.get("zoom")),
-                       image_ids=list(p.get("imageIds") or []))
+                       image_ids=list(p.get("imageIds") or []), acquired=_day(p.get("acquisitionDate")))
         if source.get("userDefined"):
             # The login and password of the layer are never read back
             p = source["userDefined"]
@@ -582,6 +591,12 @@ class ProcessingSource:
     def title(self) -> str:
         """What the card and the map call this source (see `source_word`)."""
         return source_word(self.label, self.index)
+
+    @property
+    def caption(self) -> str:
+        """What the split map calls this image: its capture date ("14 Oct 2013"), else its title."""
+        day = self.info.acquired
+        return f"{day.day} {day:%b %Y}" if day else self.title
 
     @classmethod
     def from_api(cls, item: dict, position: int = 0) -> "ProcessingSource":
@@ -684,6 +699,16 @@ class Processing:
     @property
     def is_multi_source(self) -> bool:
         return len(self.sources) > 1
+
+    @property
+    def compared(self) -> List[ProcessingSource]:
+        """[older, newer] for change detection, which is any processing of exactly two sources, whatever their
+        labels (spec/002_G § Change detection); [] for another. The older image is the first one, unless the
+        labels say the opposite."""
+        if len(self.sources) != 2:
+            return []
+        labels = [(source.label or "").lower() for source in self.sources]
+        return self.sources[::-1] if labels == ["after", "before"] else list(self.sources)
 
     @property
     def is_done(self) -> bool:
