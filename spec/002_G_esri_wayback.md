@@ -137,6 +137,9 @@ offers Retry. When the area has several dates, the form lists them.
 - **Which models**: any model with **exactly two sources**, whatever their labels. The new "Buildings change
   detection" names them `image1` and `image2`; `compares_before_after` (labels `before`, `after`) no longer finds
   it (decision of 17 Dec 2026).
+- **The imagery**: Esri Wayback only (decision of 29 Dec 2026). The per-image pickers of 4.1 (basemaps, QGIS tile
+  layers) stay for models with three sources or more. Run again of a change detection on other imagery restores
+  the model and the area, not the imagery.
 - **The order**: images go to the model older first. The user picks two dates. "Before" and "After" are not
   shown anywhere (decision of 11 Dec 2026). Each image is named by its capture date, or "Image 1" / "Image 2"
   while it has none.
@@ -144,8 +147,10 @@ offers Retry. When the area has several dates, the form lists them.
   less detail is the user's own choice.
 - **One zoom**: both images go to the model on the same zoom, the lower of the two. At different zooms, a
   difference in detail would come out as changes. Backend `origin/master` does not check this (24 Dec 2026).
-- **Comparing the images** (decision of 24 Dec 2026): both are layers of the plugin's group, the newer one above.
-  A "Switch image" button shows one and hides the other. A swipe is later (§ Open).
+- **Comparing the images** (decision of 29 Dec 2026): "Compare on the map" adds both images as previews of the
+  plugin's group, the newer one above, and splits the map between them as it does for the results of change
+  detection: the older image on the left, the newer on the right, each named by its date. Pressed again, or with
+  another date chosen, the split ends and its previews go; with another date it opens again on the new pair.
 - At fewer than two images, Run stays disabled and the form says so.
 
 ## The processing card
@@ -156,12 +161,10 @@ restore the releases, the zoom and the date.
 - Esri unavailable: a message in the form, with Try again. Never "Unexpected response from Mapflow"
   (`006_error_reporting.md`): these hosts are not Mapflow.
 - No images at the point: "No Esri Wayback images of this area".
+- Esri finds images but sends none of their dates: a message in the form, with Try again. Never "no images".
 - A refused run (400) is shown as Mapflow's own message, as for any source.
 
 ## Open
 - **Results of change detection**: colours and counts by image date, not "new" and "missing" (call of
   23 Dec 2026). Waiting for the object format from Eugene Sakharov and Fibery #9535.
-- **A swipe** between the two images instead of Switch image.
-- **Other sources for change detection** (basemaps, own links, My imagery): Mapflow Web keeps them as an advanced
-  choice. Whether the plugin keeps its per-image pickers of 4.1 next to the dates.
 - **The relay**: it lives in Mapflow Web. If the Mapflow API gets one, the plugin moves to it.
