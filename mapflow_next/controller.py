@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 import json
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from qgis.PyQt.QtCore import QObject, QTimer, QUrl
@@ -17,7 +18,7 @@ from qgis.core import Qgis, QgsGeometry, QgsProject, QgsVectorLayer
 from . import config
 from .api.client import MapflowApi
 from .core import filenames, formatting
-from .core.draft import MIN_ORDER, Coverage, ImageryChoice, Issue, RunDraft
+from .core.draft import MIN_ORDER, WAITING, Coverage, ImageryChoice, Issue, RunDraft, ordered_pair
 from .core.failures import USER, project_deleted_text, project_gone_text, search_area_text
 from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
@@ -26,15 +27,19 @@ from .core.models import (BEFORE_AFTER_HINT, HOME, BillingType, CatalogImage, Co
                           offered_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
+from .core.wayback import (TILE_URL, AreaDate, WaybackImage, day_text, default_pair, default_single, far_parts,
+                           pair_dates, single_date, visible)
 from .qgis_bridge import aoi as aoi_tools
 from .qgis_bridge import message_bar
 from .qgis_bridge.compare import MapCompare
 from .qgis_bridge.draw_tool import PolygonDrawTool
 from .qgis_bridge.layers import MapLayers, bounds_extent
 from .qgis_bridge import rasters, updates
+from .qgis_bridge.wayback import part_bboxes, search_point
 from .services.imagery import Imagery
 from .services.processings import Processings
 from .services.results import Results
+from .services.wayback import Wayback
 from .settings import SKIP_TILE_LOGIN_ALERT
 from .services.session import SIGNED_IN, SIGNED_OUT, SIGNING_IN, UPGRADE_REQUIRED, Session
 from .ui.dock import IMAGERY, PROCESSINGS, DockContent
@@ -46,7 +51,7 @@ from .ui.move_dialog import MoveDialog
 from .ui.projects_dialog import ProjectsDialog
 from .ui.feedback_dialog import FeedbackDialog
 from .ui.rename_dialog import RenameDialog
-from .ui.run_page import CostView, ImageryRow, SourceGroupView
+from .ui.run_page import CostView, ImageryRow, SourceGroupView, WaybackDate, WaybackSlot, WaybackView
 from .ui.settings_dialog import SettingsDialog
 from .ui.tile_login_alert import ask_tile_login
 from .ui.split_line import SplitLine
@@ -60,16 +65,49 @@ TILE_GROUP = "QGIS tile layers"          # the heading of the tile layers among 
 PROJECTS_WINDOW_PAGE = 24        # eight rows of three tiles
 EXTENT_PROPERTY = "mapflow_next/extent_of"   # on an area layer made from My imagery: the imagery's name
 ENLARGED_PROPERTY = "mapflow_next/enlarged_for"     # on an area enlarged to a provider's minimum order: the source
+WAYBACK_SEARCHING = "Finding Esri Wayback images of your area…"
+WAYBACK_NONE = "No Esri Wayback images of this area."
+WAYBACK_ONE = "Esri Wayback has only one image of this area, and change detection needs two dates."
+WAYBACK_WAITING = "Getting the capture date…"
+
+
+@dataclass
+class _WaybackSlot:
+    """What the form knows of one image of Esri Wayback in this render."""
+    choice: Optional[ImageryChoice] = None
+    dates: Optional[List[AreaDate]] = None      # its capture dates over the area, oldest first
+    pending: bool = False                       # Run waits for those dates
+    failed: bool = False                        # they did not come: the features will have no date
+    restored: bool = False                      # the image of Run again
 
 
 class Controller(QObject):
     def __init__(self, iface, content: DockContent, session: Session, processings: Processings,
                  imagery: Imagery, results: Results, layers: MapLayers, api: MapflowApi, catalogue: Catalogue,
-                 settings, parent=None):
+                 settings, parent=None, *, wayback: Wayback):
         super().__init__(parent)
         self.iface, self.content, self.session, self.processings = iface, content, session, processings
         self.imagery, self.results, self.layers, self.api = imagery, results, layers, api
-        self.compare = MapCompare(iface.mapCanvas(), SplitLine)    # the split map of a change detection result
+        # The split map: of a change detection result, and of the two dates chosen in the run form
+        self.compare = MapCompare(iface.mapCanvas(), SplitLine)
+        self.wayback = wayback
+        self.wayback_picks: Dict[int, str] = {}         # Esri Wayback: the capture date chosen per slot of the form
+        self._wayback_restored: Dict[int, ImageryChoice] = {}   # Run again: the image of each slot, with its date
+        self._wayback_aoi = None                        # the area the search point and its parts are for
+        self._wayback_point: Optional[Tuple[float, float]] = None
+        self._wayback_far: Optional[Tuple[int, int]] = None
+        self._wayback_preview: Optional[str] = None     # the preview key of the image the eye put on the map
+        self._compare_keys: Optional[Tuple[str, str]] = None    # the previews the run form split the map between
+        self._wayback_restored_for: Optional[dict] = None   # the area the image of Run again is for
+        self._wayback_slots: List[_WaybackSlot] = []    # what the last render knew of each image
+        self._wayback_follow = QTimer(self)             # a preview follows the chosen date after the render
+        self._wayback_follow.setSingleShot(True)
+        self._wayback_follow.setInterval(0)
+        self._wayback_follow.timeout.connect(self._follow_now)
+        self._wayback_render = QTimer(self)             # Esri answers come one by one: one render for a burst
+        self._wayback_render.setSingleShot(True)
+        self._wayback_render.setInterval(0)
+        self._wayback_render.timeout.connect(guarded(lambda: self.refresh_run(keep_name=True)))
         self.catalogue, self.settings = catalogue, settings
         self.draft = RunDraft()
         self.aoi_layer: Optional[QgsVectorLayer] = None
@@ -182,6 +220,13 @@ class Controller(QObject):
         run.previewRequested.connect(self.preview_imagery)
         run.searchImageryRequested.connect(self.open_search)
         run.runRequested.connect(self.run)
+        run.waybackDateChosen.connect(self.on_wayback_date)
+        run.waybackRetry.connect(guarded(lambda *_: self.wayback.retry()))
+        run.waybackAreaRetry.connect(guarded(lambda *_: self.wayback.retry_area_dates()))
+        run.waybackCompare.connect(self.compare_wayback)
+        self.wayback.changed.connect(self._render_wayback_later)
+        self.wayback.areaDatesChanged.connect(self._render_wayback_later)
+        self.compare.closed.connect(self._render_wayback_later)
 
         page = c.processings
         page.addToMap.connect(self.add_to_map)
@@ -286,6 +331,14 @@ class Controller(QObject):
         self._mosaic_render.stop()
         self._mosaic_refresh.stop()
         self._storage_refresh.stop()
+        # Closing the split map below emits `closed`: nothing may start this timer again
+        for signal in (self.compare.closed, self.wayback.changed, self.wayback.areaDatesChanged):
+            try:
+                signal.disconnect(self._render_wayback_later)
+            except TypeError:
+                pass
+        self._wayback_render.stop()
+        self._wayback_follow.stop()
         if self._projects_request:
             self.api.abort(self._projects_request)
             self._projects_request = 0
@@ -839,7 +892,12 @@ class Controller(QObject):
         model = self._model(self.session.project, model_id)
         if model is None:
             return
+        pair = self.draft.change_detection
         self.draft.model = model
+        if pair != self.draft.change_detection:
+            # One date and two dates are different choices: the date of one is not the older of a pair
+            self.wayback_picks.clear()
+            self._wayback_restored.clear()
         self.draft.fit_sources()        # source 0 stays when the new model takes it; the other sources go
         self.draft.options = set()
         scenario = self.catalogue.get(self.draft.scenario_id)
@@ -1070,6 +1128,9 @@ class Controller(QObject):
             self.use_imagery_extent()
         elif key == "catalog" and self.chosen_image:
             self.draft.imagery = self._catalog_choice(self.chosen_image)
+        elif key == "wayback":
+            if not (self.draft.imagery and self.draft.imagery.kind == "wayback"):
+                self.draft.imagery = ImageryChoice.from_wayback(None)       # its date: _sync_wayback
         elif key.startswith("tile:"):
             offer = self._tile_offer(key.split(":", 1)[1])
             if offer is not None and offer.usable:
@@ -1123,6 +1184,348 @@ class Controller(QObject):
             self.source_zoom[(index, key)] = choice.zoom
             self.draft.set_source(index, choice)
             self.refresh_run()
+
+    # ---------- run form: Esri Wayback ----------
+
+    @guarded
+    def _render_wayback_later(self, *_args) -> None:
+        """Esri answers one by one: the form renders once for a burst of them."""
+        self._wayback_render.start()
+
+    def _wayback_on(self) -> bool:
+        """Esri Wayback is the imagery: chosen for one image, always for change detection (spec/002_G)."""
+        if self.draft.change_detection:
+            return True
+        return bool(self.draft.imagery and self.draft.imagery.kind == "wayback")
+
+    def _wayback_place(self) -> None:
+        """The search point of the area and how far its parts are from it, worked out once per area. The image of
+        Run again holds only for the area that came with it."""
+        aoi = self.draft.aoi
+        if self._wayback_restored:
+            if self._wayback_restored_for is None:
+                self._wayback_restored_for = aoi.geometry if aoi else None
+            elif aoi is None or aoi.geometry != self._wayback_restored_for:
+                self._wayback_restored.clear()
+                self._wayback_restored_for = None
+        if aoi is self._wayback_aoi:
+            return
+        self._wayback_aoi = aoi
+        self._wayback_point = search_point(aoi.geometry) if aoi else None
+        self._wayback_far = (far_parts(*self._wayback_point, part_bboxes(aoi.geometry))
+                             if self._wayback_point else None)
+
+    def _wayback_current(self) -> bool:
+        """The service's search is the one of this area and model."""
+        model = self.draft.model
+        return bool(model and self._wayback_point and self.wayback.point == self._wayback_point
+                    and self.wayback.zoom == model.wayback_zoom)
+
+    def _wayback_count(self) -> int:
+        return 2 if self.draft.change_detection else 1
+
+    def _wayback_choices(self) -> List[Optional[ImageryChoice]]:
+        """The image of each slot of the form: the date the user chose, else the image of Run again, else the
+        default once the search is over (spec/002_G § One image, § Change detection)."""
+        count = self._wayback_count()
+        images = self.wayback.images if self._wayback_current() else []
+        by_date = {image.captured: image for image in images}
+        defaults: List[Optional[WaybackImage]] = [None] * count
+        if images and not self.wayback.searching:
+            if count == 2:
+                pair = default_pair(images)
+                defaults = list(pair) if pair else [None, None]
+            else:
+                defaults = [default_single(images)]
+        found: List[Optional[ImageryChoice]] = []
+        for slot in range(count):
+            pick, restored = self.wayback_picks.get(slot), self._wayback_restored.get(slot)
+            if pick is not None and pick in by_date:
+                found.append(ImageryChoice.from_wayback(by_date[pick]))
+            elif restored is not None:
+                found.append(restored)
+            elif defaults[slot] is not None:
+                found.append(ImageryChoice.from_wayback(defaults[slot]))
+            else:
+                found.append(None)
+        return found
+
+    def _sync_wayback(self) -> None:
+        """Esri Wayback in the draft: the search at the area's point, the image of each slot, and the date each one
+        sends, from its dates over the whole area (spec/002_G § The date sent with the run)."""
+        self._wayback_slots = []
+        if not self._wayback_on():
+            self._follow_previews()
+            return
+        self._wayback_place()
+        change_detection = self.draft.change_detection
+        model, aoi = self.draft.model, self.draft.aoi
+        one_place = not (change_detection and self._wayback_far)
+        if model is not None and self._wayback_point is not None and one_place:
+            self.wayback.search(*self._wayback_point, model.wayback_zoom)
+        choices = self._wayback_choices() if aoi is not None and one_place else [None] * self._wayback_count()
+        if change_detection and all(choices):
+            zoom = min(choice.zoom for choice in choices)        # one zoom for both
+            choices = [choice if choice.zoom == zoom else
+                       ImageryChoice.from_wayback(replace(choice.wayback, zoom=zoom), choice.acquisition_date)
+                       for choice in choices]
+        slots = []
+        for slot, choice in enumerate(choices):
+            restored = choice is not None and choice is self._wayback_restored.get(slot)
+            state = _WaybackSlot(choice, restored=restored)
+            if choice is not None and aoi is not None and not (restored and choice.acquisition_date):
+                image, area = choice.wayback, aoi.geometry
+                state.dates = self.wayback.area_dates(image.release, image.zoom, area)
+                state.pending = self.wayback.area_dates_pending(image.release, image.zoom, area)
+                state.failed = self.wayback.area_dates_failed(image.release, image.zoom, area)
+                if state.dates is None and not state.pending and not state.failed:
+                    self.wayback.ask_area_dates(image.release, image.zoom, area)
+                    state.pending = self.wayback.area_dates_pending(image.release, image.zoom, area)
+            slots.append(state)
+        self._wayback_slots = slots
+        if change_detection:
+            if all(choices):
+                older, newer = sorted(range(2), key=lambda i: choices[i].wayback.captured)
+                first, last = pair_dates(slots[older].dates, slots[newer].dates)
+                sent = {older: first, newer: last}
+                dated = [choice if slots[i].restored else replace(choice, acquisition_date=sent[i])
+                         for i, choice in enumerate(choices)]
+                pair = ordered_pair(*dated)
+                self.draft.set_source(0, pair[0])
+                self.draft.set_source(1, pair[1])
+            else:
+                for slot, choice in enumerate(choices):
+                    self.draft.set_source(slot, choice)
+        else:
+            choice = choices[0]
+            if choice is not None and not slots[0].restored:
+                choice = replace(choice, acquisition_date=single_date(slots[0].dates))
+            self.draft.imagery = choice or ImageryChoice.from_wayback(None)
+        self._follow_previews()
+
+    def _wayback_issues(self) -> List[Issue]:
+        """What stops a run on Esri Wayback besides a missing date: the draft says that one."""
+        if not self._wayback_on() or self.draft.aoi is None or self.draft.model is None:
+            return []
+        change_detection = self.draft.change_detection
+        if change_detection and self._wayback_far:
+            return [Issue("imagery", self._far_text())]
+        if self.wayback.error and self._wayback_current():
+            return [Issue("imagery", self.wayback.error)]
+        images = self.wayback.images if self._wayback_current() else []
+        searching = self.wayback.searching or not self._wayback_current()
+        if not any(slot.choice for slot in self._wayback_slots):
+            return [Issue("imagery", WAYBACK_SEARCHING if searching else WAYBACK_NONE)]
+        if change_detection and not searching and len(images) < 2 and not self._wayback_restored:
+            return [Issue("imagery", WAYBACK_ONE)]
+        if any(slot.pending for slot in self._wayback_slots):
+            return [Issue("imagery", WAYBACK_WAITING, code=WAITING)]
+        return []
+
+    def _far_text(self) -> str:
+        return (f"Change detection on Esri Wayback compares two dates of one place, and parts of your area are "
+                f"{self._wayback_far[1]:,} km apart. Run them as separate processings.")
+
+    @staticmethod
+    def _date_text(image: WaybackImage) -> str:
+        """"20 Mar 2025 · 0.3 m", with "less detail (z17)" for an image the model gets on the search zoom."""
+        parts = [day_text(image.captured) or "No date"]
+        if image.resolution:
+            parts.append(f"{round(image.resolution, 1):g} m")
+        if image.less_detail:
+            parts.append(f"less detail (z{image.zoom})")
+        return " · ".join(parts)
+
+    @staticmethod
+    def _shares_text(dates: List[AreaDate]) -> str:
+        return ", ".join(f"{day_text(item.date)} ({'<1' if item.share < 0.01 else round(item.share * 100)}%)"
+                         for item in dates)
+
+    def _wayback_note(self, slot: _WaybackSlot) -> Tuple[str, bool, bool]:
+        """(the note under a date, whether it warns, Retry) about its dates over the area."""
+        choice = slot.choice
+        if choice is None:
+            return "", False, False
+        if slot.restored and choice.acquisition_date:
+            return f"The image of that run, dated {day_text(choice.acquisition_date)} over its area.", False, False
+        if slot.pending:
+            return "Getting its capture date over your area…", False, False
+        if slot.failed:
+            return ("Esri didn't send its capture dates over your area: the features will have no date."), True, True
+        shown = visible(slot.dates)
+        if len(shown) == 1:
+            return f"Captured {day_text(shown[0].date)} over your whole area.", False, False
+        if len(shown) > 1 and not self.draft.change_detection:
+            return (f"Your area has photos of {len(shown)} dates: {self._shares_text(shown)}. The features will have "
+                    "no date."), True, False
+        if len(shown) > 1:
+            sent = next((c.acquisition_date for c in self.draft.source_choices()
+                         if c is not None and c.wayback and c.wayback.release == choice.wayback.release), None)
+            tail = f" Sent as {day_text(sent)}." if sent else ""
+            return f"Photos of {len(shown)} dates over your area: {self._shares_text(shown)}.{tail}", False, False
+        return "", False, False
+
+    def _wayback_view(self) -> WaybackView:
+        """The dates and states of Esri Wayback in the imagery step."""
+        change_detection = self.draft.change_detection
+        count = self._wayback_count()
+        view = WaybackView()
+        if self.draft.model is None or self.draft.aoi is None:
+            view.status = "Choose the area: the dates are those of your area."
+            view.slots = [WaybackSlot(f"Image {i + 1}" if change_detection else "") for i in range(count)]
+            return view
+        if change_detection and self._wayback_far:
+            view.error = self._far_text()
+            return view
+        current = self._wayback_current()
+        images = self.wayback.images if current else []
+        searching = self.wayback.searching or not current
+        error = self.wayback.error if current else ""
+        if error:
+            view.error, view.retry = error, True
+        elif searching:
+            view.status = (f"Finding images… {len(images)} {'date' if len(images) == 1 else 'dates'} so far"
+                           if images else WAYBACK_SEARCHING)
+        elif not images and not self._wayback_restored:
+            view.error = WAYBACK_NONE
+        elif change_detection and len(images) < 2 and not self._wayback_restored:
+            view.error = WAYBACK_ONE
+        dates = [WaybackDate(image.captured, self._date_text(image)) for image in images]
+        for index in range(count):
+            slot = self._wayback_slots[index] if index < len(self._wayback_slots) else _WaybackSlot()
+            choice = slot.choice
+            options = list(dates)
+            selected = choice.wayback.captured if choice is not None else None
+            if choice is not None and selected not in {d.key for d in options}:
+                # the image of Run again, which the search at this point does not list
+                options.insert(0, WaybackDate(selected, f"{self._date_text(choice.wayback)} · of that run"))
+            note, warn, retry = self._wayback_note(slot)
+            view.slots.append(WaybackSlot(f"Image {index + 1}" if change_detection else "", options, selected,
+                                          note, warn, retry))
+        if not change_detection and self._wayback_far:
+            view.warning = (f"Dates are for the part of your area at the search point. Other parts are up to "
+                            f"{self._wayback_far[1]:,} km away, and their images may be from other dates.")
+        if change_detection and all(slot.choice for slot in self._wayback_slots):
+            view.compare = self._run_compare_open()
+        return view
+
+    @guarded
+    def on_wayback_date(self, slot: int, key: str) -> None:
+        restored = self._wayback_restored.get(slot)
+        if restored is not None and restored.wayback.captured == key:
+            return                                      # the image of Run again, as it is
+        self.wayback_picks[slot] = key
+        self._wayback_restored.pop(slot, None)
+        self.refresh_run()
+
+    def _restore_wayback(self, slot: int, source: SourceInfo) -> str:
+        """The Esri Wayback image of an earlier processing, with its zoom and the date it sent: Run waits for no
+        date when it has one. Returns why it can't be restored, "" when it is."""
+        release = str(source.image_ids[0]) if source.image_ids else ""
+        if not release.isdigit():
+            return "its Esri Wayback image is not known"
+        zoom = source.zoom or (self.draft.model.wayback_zoom if self.draft.model else None)
+        if zoom is None:
+            return "its Esri Wayback image is not known"
+        captured = source.acquired.isoformat() if source.acquired else ""
+        image = WaybackImage(int(release), captured, None, "", zoom, False)
+        choice = ImageryChoice.from_wayback(image, captured or None)
+        self._wayback_restored[slot] = choice
+        self._wayback_restored_for = None
+        self.wayback_picks.pop(slot, None)
+        self.draft.set_source(slot, choice)
+        return ""
+
+    # ---------- Esri Wayback on the map ----------
+
+    def _wayback_layer(self, choice: ImageryChoice, position: int):
+        """A preview layer of an Esri Wayback image in the Mapflow group; None if QGIS refuses it."""
+        image = choice.wayback
+        layer = self.layers.tile_raster(TILE_URL.replace("{release}", str(image.release)),
+                                        f"Esri Wayback · {day_text(image.captured) or 'image'}", zmax=image.zoom)
+        if layer is not None:
+            self.layers.add(layer, position=position, preview=self._preview_key(choice))
+        return layer
+
+    def _wayback_pair(self) -> Optional[Tuple[ImageryChoice, ImageryChoice]]:
+        """(older, newer): the two images of change detection, once both are chosen."""
+        if not self.draft.change_detection:
+            return None
+        first, second = self.draft.source_choices()
+        if first is None or second is None or not first.wayback or not second.wayback:
+            return None
+        return first, second
+
+    def _run_compare_open(self) -> bool:
+        """The map is split between the previews of the run form's two dates (not those of a result)."""
+        if self._compare_keys is None or not self.compare.is_open:
+            return False
+        older, newer = (self.layers.previews(key) for key in self._compare_keys)
+        return bool(older and newer) and self.compare.pair == (older[0].id(), newer[0].id())
+
+    @guarded
+    def compare_wayback(self) -> None:
+        """Compare on the map: the two dates as previews, the map split between them as for a change detection
+        result (older left). Again: one map, and the previews go."""
+        if self._run_compare_open():
+            self._end_run_compare()
+            return
+        self._open_run_compare()
+
+    def _open_run_compare(self) -> None:
+        pair = self._wayback_pair()
+        if pair is None:
+            return
+        keys = tuple(self._preview_key(choice) for choice in pair)
+        # Added fresh, older first and newer on top of it: a newer one under the older would show the same map
+        # on both sides
+        self.layers.remove([layer for key in keys for layer in self.layers.previews(key)])
+        layers = [self._wayback_layer(choice, position=0) for choice in pair]
+        if None in layers:
+            self.layers.remove([layer for layer in layers if layer is not None])
+            self.notify("QGIS could not open the Esri Wayback images.", Qgis.MessageLevel.Warning)
+            return
+        self._compare_keys = keys
+        self.layers.switch_on(layers)
+        self.compare.open(layers[0], layers[1], tuple(day_text(c.wayback.captured) or "Image" for c in pair))
+
+    def _end_run_compare(self) -> None:
+        keys, self._compare_keys = self._compare_keys, None
+        self.compare.close()
+        if keys:
+            self.layers.remove([layer for key in keys for layer in self.layers.previews(key)])
+
+    def _follow_previews(self) -> None:
+        """A preview of Esri Wayback on the map follows the chosen date: done after this render, since adding and
+        removing layers renders the form again."""
+        single = self._preview_key(self.draft.imagery) if self.draft.imagery and \
+            self.draft.imagery.kind == "wayback" and not self.draft.change_detection else None
+        if self._wayback_preview and self._wayback_preview != single:
+            self._wayback_follow.start()
+            return
+        pair = self._wayback_pair()
+        keys = tuple(self._preview_key(choice) for choice in pair) if pair else None
+        if self._compare_keys is not None and self._compare_keys != keys:
+            self._wayback_follow.start()
+
+    @guarded
+    def _follow_now(self) -> None:
+        single = self.draft.imagery if self.draft.imagery and self.draft.imagery.kind == "wayback" \
+            and self.draft.imagery.wayback and not self.draft.change_detection else None
+        if self._wayback_preview and self._wayback_preview != self._preview_key(single):
+            shown = self.layers.previews(self._wayback_preview)
+            self._wayback_preview = None
+            if shown:
+                self.layers.remove(shown)
+                if single is not None and self._wayback_layer(single, len(self.layers.group().children())):
+                    self._wayback_preview = self._preview_key(single)
+        pair = self._wayback_pair()
+        keys = tuple(self._preview_key(choice) for choice in pair) if pair else None
+        if self._compare_keys is not None and self._compare_keys != keys:
+            was_open = self._run_compare_open()
+            self._end_run_compare()
+            if was_open and pair is not None:
+                self._open_run_compare()
 
     # ---------- QGIS tile layers as imagery ----------
 
@@ -1408,6 +1811,8 @@ class Controller(QObject):
             return f"provider:{choice.provider.name}"
         if choice.kind == "my_imagery" and choice.mosaic_id:
             return f"mosaic:{choice.mosaic_id}"
+        if choice.kind == "wayback":
+            return f"wayback:{choice.wayback.release}:{choice.wayback.zoom}" if choice.wayback else None
         image = self.chosen_image
         if choice.kind == "catalog" and image and (image.parts or image.preview_url and (
                 image.preview_type in ("xyz", "tms") or self._picture_preview(image))):
@@ -1436,6 +1841,12 @@ class Controller(QObject):
             self.show_mosaic(choice.mosaic_id)
         elif choice.kind == "catalog" and self.chosen_image:
             self.show_image(self.chosen_image.key)
+        elif choice.kind == "wayback" and choice.wayback:
+            # At the bottom of the Mapflow group, as the basemap previews; it follows the chosen date
+            if self._wayback_layer(choice, len(self.layers.group().children())) is not None:
+                self._wayback_preview = self._preview_key(choice)
+                self.notify(f"Esri Wayback of {day_text(choice.wayback.captured) or 'that date'} is on the map, at "
+                            "the bottom of the Mapflow group.")
 
     def _preview_my_imagery(self) -> None:
         """Choosing My imagery puts it on the map, so the area can be judged against the imagery."""
@@ -1520,7 +1931,12 @@ class Controller(QObject):
         run.set_area_hint(*self._area_hint(outside, area_issue, min_order))
 
         hint = f"Recommended for this scenario: {scenario.best_short}" if scenario and scenario.best_short else ""
-        if self.draft.source_count > 1:
+        if self.draft.change_detection:
+            # Two dates of Esri Wayback; the panel says what is missing
+            run.set_wayback_pair(self._wayback_view(), hint)
+            imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
+            imagery_done = all(self.draft.source_choices()) and not imagery_issue
+        elif self.draft.source_count > 1:
             if compares_before_after(self.draft.model.sources):
                 hint = " ".join(h for h in (BEFORE_AFTER_HINT, hint) if h)
             run.set_source_groups(self._source_groups(status, credits_billing, offers, issues), hint)
@@ -1529,18 +1945,23 @@ class Controller(QObject):
         else:
             rows, selected = self._imagery_rows(status, credits_billing, offers)
             imagery_issue = next((i.text for i in issues if i.field == "imagery" and self.draft.imagery), "")
-            run.set_imagery(rows, selected, hint, imagery_issue)
+            wayback = self._wayback_view() if self._wayback_on() else None
+            # On Esri Wayback the panel under its row says what is missing
+            run.set_imagery(rows, selected, hint, "" if wayback else imagery_issue, wayback)
             imagery_done = bool(self.draft.imagery and not imagery_issue)
         run.set_steps(self.draft.model is not None, bool(self.draft.aoi and not area_issue), imagery_done)
         run.set_cost(self._cost_view(status), credits_billing)
-        run.set_issues(issues, self.starting)
+        waiting = all(i.code == WAITING for i in issues) and any(i.code == WAITING for i in issues)
+        run.set_issues(issues, self.starting, WAYBACK_WAITING if waiting else "")
         self._maybe_request_cost(issues, status)
 
     def _issues(self, project, status, offers: Optional[List[TileOffer]] = None) -> List[Issue]:
         self.draft.fit_sources()
+        self._sync_wayback()
         problems = self._sync_tile_choices(self._tile_offers() if offers is None else offers)
         issues = self.draft.issues(project, status, self.server_cost)
         issues.extend(problems)
+        issues.extend(self._wayback_issues())
         choice = self.draft.imagery
         mosaic = self.imagery.get_mosaic(choice.mosaic_id) if choice and choice.kind == "my_imagery" else None
         if mosaic is not None and not choice.image_ids and self._empty_collection(mosaic):
@@ -1597,6 +2018,9 @@ class Controller(QObject):
             rows.append(row)
             if chosen:
                 selected = rows[-1].key
+        rows.append(self._wayback_row(choice, credits_billing))
+        if choice and choice.kind == "wayback":
+            selected = "wayback"
         if self.chosen_image:
             image = self.chosen_image
             details = [f"{image.acquired.day} {image.acquired:%b %Y}" if image.acquired else "",
@@ -1636,6 +2060,14 @@ class Controller(QObject):
                          previewable=bool(provider.preview_url) and preview,
                          previewing=self._previewing(choice) if chosen and preview else None)
         return row, chosen
+
+    def _wayback_row(self, choice: Optional[ImageryChoice], credits_billing: bool) -> ImageryRow:
+        """Esri Wayback, next to the basemaps (spec/002_G § One image). Its dates go under it once chosen."""
+        image = choice.wayback if choice and choice.kind == "wayback" else None
+        meta = (f"{day_text(image.captured) or 'Image of that run'} · zoom {image.zoom}" if image
+                else "Esri's archive of World Imagery: choose a capture date")
+        return ImageryRow(key="wayback", title="Esri Wayback", meta=meta, price="Free" if credits_billing else "",
+                          previewable=image is not None, previewing=self._previewing(choice) if image else None)
 
     def _tile_row(self, offer: TileOffer, choice: Optional[ImageryChoice], stored_zoom: Optional[int],
                   credits_billing: bool):
@@ -1726,14 +2158,15 @@ class Controller(QObject):
         if self.cost_error:
             view.formula = self.cost_error
         if self.draft.source_count > 1 and self.cost_details is not None:
-            titles = [self.draft.model.source_title(i) for i in range(self.draft.source_count)]
+            titles = [day_text(c.wayback.captured) if c is not None and c.wayback else self.draft.model.source_title(i)
+                      for i, c in enumerate(self.draft.source_choices())]
             view.by_source = formatting.cost_lines_by_source(titles, self.cost_details)
         return view
 
     def _maybe_request_cost(self, issues, status: Optional[UserStatus]) -> None:
         if not status or status.billing is not BillingType.credits:
             return
-        blocking = [i for i in issues if i.field != "account"]
+        blocking = [i for i in issues if i.field != "account" and i.code != WAITING]
         if blocking or not self.session.project:
             return
         area = self.draft.processed_area          # for My imagery, the part inside the imagery
@@ -2158,17 +2591,30 @@ class Controller(QObject):
         restoring = self._restoring
         self.draft.imagery = None
         self.draft.extra_imagery = []
+        self.wayback_picks.clear()
+        self._wayback_restored.clear()
         source = processing.sources[0].info if processing.is_multi_source else processing.source
         several = bool(model and processing.is_multi_source and model.source_count == len(processing.sources))
         if processing.is_multi_source and not several:
             # the model is gone or has another number of sources: only the first one comes back
             gone.append("the other sources can't be chosen again here")
-        if several:
+        if several and self.draft.change_detection:
+            # Change detection runs on two dates of Esri Wayback (spec/002_G § Change detection)
+            for index, item in enumerate(processing.sources):
+                reason = (self._restore_wayback(index, item.info) if item.info.is_wayback
+                          else "change detection runs on two dates of Esri Wayback")
+                if reason:
+                    gone.append(f"image {index + 1}: {reason}")
+        elif several:
             for index, item in enumerate(processing.sources):
                 reason = (self._restore_source(index, item.info) if item.info.kind in ("provider", "custom")
                           else "its imagery can't be chosen again here")
                 if reason:
                     gone.append(f"source {model.source_title(index)}: {reason}")
+        elif source.is_wayback:
+            reason = self._restore_wayback(0, source)
+            if reason:
+                gone.append(reason)
         elif source.kind in ("provider", "custom"):
             reason = self._restore_source(0, source)
             if reason:

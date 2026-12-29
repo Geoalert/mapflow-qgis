@@ -10,7 +10,7 @@ from typing import Callable, List, Optional, Tuple
 from qgis.core import (QgsExpressionContext, QgsExpressionContextUtils, QgsMapLayer, QgsMapRendererParallelJob,
                        QgsMapSettings, QgsPointXY, QgsProject)
 from qgis.gui import QgsMapCanvasItem
-from qgis.PyQt.QtCore import QEvent, QObject, QRectF, Qt, QTimer
+from qgis.PyQt.QtCore import QEvent, QObject, QRectF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QPainter, QTransform
 from qgis.PyQt.QtWidgets import QLabel, QToolButton, QWidget
 
@@ -96,6 +96,8 @@ class MapCompare(QObject):
     """The split of the main map canvas. One pair of layers at a time. `make_line(canvas)` makes the line that is
     dragged (`ui.split_line.SplitLine`, which this package may not import)."""
 
+    closed = pyqtSignal()               # one map again: ✕, a layer of the pair removed, another comparison
+
     def __init__(self, canvas, make_line: Callable, project: Optional[QgsProject] = None, parent=None):
         super().__init__(parent)
         self.canvas, self.make_line = canvas, make_line
@@ -174,6 +176,7 @@ class MapCompare(QObject):
             widget.deleteLater()            # not at once: the button that closes it is one of them
         self.side = self.line = self.close_button = None
         self.captions = []
+        self.closed.emit()
 
     def stop(self) -> None:
         """Unload: close, and wait for the renderings that were cancelled, so that none outlives the plugin."""

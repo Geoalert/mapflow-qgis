@@ -8607,61 +8607,59 @@ def main():
         controller.refresh_run()
 
     check(controller.draft.aoi is not None, "SEVERAL SOURCES: the form has an area")
-    fresh_groups("wd-change")
-    check(group_titles() == ["Before", "After"] and len(run.source_group_rows) == 2,
-          f"SEVERAL SOURCES: a model with 2 sources shows 2 groups titled with the labels ({group_titles()})")
-    check(run.imagery_hint.isVisibleTo(run) and run.imagery_hint.text().startswith("Before is the earlier image"),
-          f"…and says Before is the earlier image, After the later one ({run.imagery_hint.text()})")
-    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0,
-          "…the 1-source rows and the search link are not shown")
-    mine = [group_row(i, "My imagery") for i in range(2)]
+    fresh_groups("wd-triple")
+    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
+          f"SEVERAL SOURCES: a model with 3 sources shows 3 groups titled with the labels ({group_titles()})")
+    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0
+          and not run.wayback_panel.isVisibleTo(run),
+          "…the 1-source rows, the search link and the dates of Esri Wayback are not shown")
+    mine = [group_row(i, "My imagery") for i in range(3)]
     check(all(r is not None and not r.isEnabled() and r.meta.text() == controller_module.SEVERAL_SOURCES_HINT
               for r in mine), "…My imagery is disabled in each group, with the hint")
     check(all(group_row(i, "Mapbox Satellite") is not None and group_row(i, "Mapbox Satellite").isEnabled()
-              for i in range(2)), "…each group lists the data providers")
+              for i in range(3)), "…each group lists the data providers")
     check(not run.run_button.isEnabled(), "…Run is off while no source is chosen")
     QTest.mouseClick(mine[0], Qt.MouseButton.LeftButton)        # a disabled row does nothing
     controller.on_source_imagery(1, "catalog")                   # and the controller refuses it too
-    check(controller.draft.imagery is None and controller.draft.extra_imagery == [],
+    check(controller.draft.imagery is None and not any(controller.draft.extra_imagery),
           "…My imagery and the catalog image can't be chosen in a group")
     click_row(0, "Mapbox Satellite")
     pick_zoom(0, "Mapbox Satellite", 17)
     check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
-          and any("Choose imagery for After." in w.text() for w in run.findChildren(QLabel)),
-          "…Run is off while one group is empty, and that group says so")
+          and any("Choose imagery for Middle." in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off while a group is empty, and that group says so")
     click_row(1, "Mapbox Satellite")
     pick_zoom(1, "Mapbox Satellite", 17)
     check(not run.run_button.isEnabled() and any("same imagery" in w.text() for w in run.findChildren(QLabel)),
-          "…Run is off when both groups have the same provider and zoom")
+          "…Run is off when two groups have the same provider and zoom")
     check(sum(1 for w in run.findChildren(QLabel) if "same imagery" in w.text()) == 1,
           "…the duplicate error shows once, under the later group")
     pick_zoom(1, "Mapbox Satellite", 18)
     check(controller.draft.source(0).zoom == 17 and controller.draft.source(1).zoom == 18,
           "…each group keeps its own zoom")
-    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
-          "…the cost answer comes from cost/details/v2")
-    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
-          and controller.server_cost == controller.cost_details.total == 70
-          and "70" in run.cost_value.text()
-          and run.cost_sources.text().splitlines() == ["Before: 10 credits", "After: 30 credits",
-                                                       "Processing: 30 credits"],
-          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
-          f"{run.cost_sources.text()!r})")
-    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
 
-    # a QGIS tile layer in the second group
+    # a QGIS tile layer in the last group
     layer = QgsRasterLayer("type=xyz&url=https://tiles.example.org/a/%7Bz%7D/%7Bx%7D/%7By%7D.png&zmax=19&zmin=0",
                            "Group tiles", "wms")
     QgsProject.instance().addMapLayer(layer)
     controller.refresh_run()
-    check(group_row(1, "Group tiles") is not None and group_row(0, "Group tiles") is not None,
+    check(all(group_row(i, "Group tiles") is not None for i in range(3)),
           "…QGIS tile layers are listed in each group")
-    click_row(1, "Group tiles")
-    check(controller.draft.source(1).kind == "tile" and controller.draft.source(0).kind == "provider"
-          and run.group_open((1, controller_module.TILE_GROUP), run._source_groups)
+    click_row(2, "Group tiles")
+    check(controller.draft.source(2).kind == "tile" and controller.draft.source(0).kind == "provider"
+          and run.group_open((2, controller_module.TILE_GROUP), run._source_groups)
           and not run.group_open((0, controller_module.TILE_GROUP), run._source_groups),
-          "…a tile layer is chosen for source 1 only, and only its group's heading is open")
-    click_row(1, "Mapbox Satellite")
+          "…a tile layer is chosen for its source only, and only its group's heading is open")
+    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
+          "…the cost answer comes from cost/details/v2")
+    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
+          and controller.server_cost == controller.cost_details.total == 100
+          and "100" in run.cost_value.text()
+          and run.cost_sources.text().splitlines() == ["Image 1: 10 credits", "Middle: 30 credits",
+                                                       "Image 3: 30 credits", "Processing: 30 credits"],
+          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
+          f"{run.cost_sources.text()!r})")
+    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
 
     # the request
     starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
@@ -8670,19 +8668,159 @@ def main():
     check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
           "SEVERAL SOURCES: a click on Run starts the processing")
     body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
-    check(body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
-                                         {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]},
+    check(body["params"]["sources"][:2] == [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
+                                            {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]
+          and list(body["params"]["sources"][2]) == ["userDefined"] and list(body["params"]) == ["sources"],
           f"…the body has params.sources in the order of the groups, and no sourceParams ({body['params']})")
     wait_until(lambda: not controller.starting, 5)
     content.open_run()
 
-    # titles when a label is null, and a model of 3 sources
+    # ---------- change detection on two dates of Esri Wayback (spec/002_G § Change detection) ----------
+    from mapflow_next.core.wayback import Release
+
+    def esri_ms(day):
+        from datetime import date
+        return (date.fromisoformat(day) - date(1970, 1, 1)).days * 86400000
+
+    class EsriAnswers:
+        """Esri Wayback as the service sees it, without the network: 7 releases; at the area, the tile changes
+        at 94, 92 and 90; each answer comes a moment later, as a real one does."""
+        CAPTURED = {94: "2025-03-20", 92: "2019-06-30", 90: "2013-10-14"}
+        CHAIN = {95: {"data": [1], "select": [94]}, 93: {"data": [1], "select": [92]},
+                 91: {"data": [1], "select": [90]}}
+
+        def __init__(self):
+            self.asked, self.aborted, self.ids = [], set(), 0
+
+        def _later(self, done, answer):
+            self.ids += 1
+            request = self.ids
+            QTimer.singleShot(5, lambda: request in self.aborted or done(answer))     # aborted: never answers
+            return request
+
+        def releases(self, done, _failed):
+            self.asked.append(("releases",))
+            return self._later(done, [Release(n, f"2025-0{9 - i}-01", f"World_Imagery_Metadata_r{n}")
+                                      for i, n in enumerate(range(95, 88, -1))])
+
+        def tilemap(self, _attempt, release, zoom, _row, _column, done, _failed):
+            self.asked.append(("tilemap", release, zoom))
+            return self._later(done, self.CHAIN.get(release, {"data": [0]}))
+
+        def capture(self, release, zoom, _longitude, _latitude, done, _failed):
+            self.asked.append(("capture", release.number, zoom))
+            return self._later(done, {"features": [{"attributes": {
+                "SRC_DATE2": esri_ms(self.CAPTURED[release.number]), "SAMP_RES": 0.3, "NICE_DESC": "Maxar"}}]})
+
+        def area_captures(self, release, zoom, _rings, done, _failed):
+            self.asked.append(("area", release.number, zoom))
+            world = [[-180, -85], [-180, 85], [180, 85], [180, -85], [-180, -85]]
+            return self._later(done, {"features": [{"attributes": {
+                "SRC_DATE2": esri_ms(self.CAPTURED[release.number])}, "geometry": {"rings": [world]}}]})
+
+        def abort(self, request_id):
+            self.aborted.add(request_id)
+
+    esri = EsriAnswers()
+    saved_esri, saved_tiles = controller.wayback.api, controller_module.TILE_URL
+    controller.wayback.api = esri
+    controller_module.TILE_URL = "http://127.0.0.1:9/{release}/{z}/{y}/{x}"     # no tile from Esri itself
     fresh_groups("wd-pair")
-    check(group_titles() == ["Image 1", "Image 2"] and "Before is" not in run.imagery_hint.text(),
-          f"SEVERAL SOURCES: null labels give {group_titles()}, without the Before/After hint")
-    fresh_groups("wd-triple")
-    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
-          f"…a model of 3 sources shows 3 groups ({group_titles()})")
+    check(not group_titles() and run.wayback_panel.isVisibleTo(run)
+          and [t.text() for t in run.wayback_slot_titles] == ["Image 1", "Image 2"]
+          and "Before is" not in run.imagery_hint.text(),
+          f"CHANGE DETECTION: any model with 2 sources takes two dates of Esri Wayback, no groups ({group_titles()})")
+    fresh_groups("wd-change")
+    model_zoom = controller.draft.model.wayback_zoom
+
+    def chosen():
+        return [c.wayback.captured if c is not None and c.wayback else None for c in controller.draft.source_choices()]
+
+    check(wait_until(lambda: not controller.wayback.searching and chosen() == ["2013-10-14", "2025-03-20"], 8),
+          f"CHANGE DETECTION: Esri Wayback is searched at the area and the oldest and newest dates are chosen "
+          f"({chosen()}, {esri.asked[:4]})")
+    check(not group_titles() and run.wayback_box.indexOf(run.wayback_panel) >= 0 and not run._rows
+          and [c.count() for c in run.wayback_combos] == [3, 3]
+          and [c.currentData() for c in run.wayback_combos] == ["2013-10-14", "2025-03-20"]
+          and not run.find_link.isVisibleTo(run),
+          "…the form shows two dates, of the three found, in place of the imagery rows")
+    check(wait_until(lambda: run.run_button.isEnabled(), 8),
+          "…Run is on once the dates over the area are in")
+    check(sorted(a[1] for a in esri.asked if a[0] == "area") == [90, 94]
+          and all(a[2] == model_zoom for a in esri.asked if a[0] == "area"),
+          f"…the dates over the area are asked for the two images only ({[a for a in esri.asked if a[0] == 'area']})")
+    dated_costs = ["14 Oct 2013: 10 credits", "20 Mar 2025: 30 credits"]
+    check(wait_until(lambda: run.cost_sources.text().splitlines()[:2] == dated_costs, 6),
+          f"…the cost of each image is titled with its date ({run.cost_sources.text()!r})")
+
+    # Compare on the map: the map split between the two dates, older left
+    def wayback_layers():
+        return sorted(lyr.name() for lyr in QgsProject.instance().mapLayers().values()
+                      if lyr.name().startswith("Esri Wayback"))
+
+    check(run.wayback_compare.isVisibleTo(run) and run.wayback_compare.text() == "Compare on the map",
+          "CHANGE DETECTION: Compare on the map is under the two dates")
+    run.wayback_compare.click()
+    check(wait_until(lambda: controller.compare.is_open and run.wayback_compare.text() == "Stop comparing", 4),
+          f"…a click splits the map and the button stops it ({run.wayback_compare.text()!r})")
+    check(wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 20 Mar 2025"],
+          f"…between the previews of the two dates ({wayback_layers()})")
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: chosen() == ["2013-10-14", "2019-06-30"] and controller.compare.is_open
+                     and wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 30 Jun 2019"], 6),
+          f"…another date: the split follows it ({chosen()}, {wayback_layers()})")
+    run.wayback_compare.click()
+    check(wait_until(lambda: not controller.compare.is_open and not wayback_layers()
+                     and run.wayback_compare.text() == "Compare on the map", 4),
+          f"…Stop comparing ends the split and takes the previews off ({wayback_layers()})")
+
+    # one date in both: Run is off, and back
+    position = run.wayback_combos[1].findData("2013-10-14")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: not run.run_button.isEnabled()
+                     and any("one date" in w.text() for w in run.findChildren(QLabel) if w.isVisibleTo(run)), 4),
+          "CHANGE DETECTION: the same date twice turns Run off and says so")
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: run.run_button.isEnabled(), 6), "…another date turns it on again")
+
+    # the request: older first, one zoom, the date over the area
+    starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
+    run.run_button.click()
+    check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
+          "CHANGE DETECTION: a click on Run starts the processing")
+    body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
+    wayback = [{"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": [release], "zoom": model_zoom,
+                                  "acquisitionDate": day}} for release, day in (("90", "2013-10-14"),
+                                                                                ("92", "2019-06-30"))]
+    check(body["params"] == {"sources": wayback} and mock_server.valid_processing(body),
+          f"…the body has the two images, older first, on one zoom, with their dates ({body['params']})")
+    wait_until(lambda: not controller.starting, 5)
+
+    # Run again: the two images and their dates come back, and Run waits for nothing
+    item = fixtures.processing_json("cd-again", "OK", 100, name="Run cd-again")
+    item["workflowDef"] = {"id": "wd-change", "name": fixtures.TWO_SOURCES["name"]}
+    item["params"] = {}
+    item["sources"] = [{"index": i, "label": label, "sourceParams": source}
+                       for i, (label, source) in enumerate(zip(("before", "after"), wayback))]
+    processings.items.insert(0, ProcessingModel.from_api(item))
+    asked = len(esri.asked)
+    content.processings.duplicate.emit("cd-again")
+    check(wait_until(lambda: controller.draft.aoi is not None and controller.draft.name == "Run cd-again", 6)
+          and chosen() == ["2013-10-14", "2019-06-30"]
+          and [c.acquisition_date for c in controller.draft.source_choices()] == ["2013-10-14", "2019-06-30"],
+          f"CHANGE DETECTION: Run again restores the two images with their dates ({chosen()})")
+    check(wait_until(lambda: run.run_button.isEnabled(), 6)
+          and not [a for a in esri.asked[asked:] if a[0] == "area"],
+          "…Run is on without asking the dates over the area again")
+    check(any("of that run" in note.text() for note in run.wayback_notes),
+          f"…the notes say the dates are those of that run ({[n.text() for n in run.wayback_notes]})")
+    processings.items[:] = [p for p in processings.items if p.id != "cd-again"]
+    controller.wayback.api, controller_module.TILE_URL = saved_esri, saved_tiles
 
     # back to one source: the form is the 1-source form again
     controller.on_model("wd-buildings")

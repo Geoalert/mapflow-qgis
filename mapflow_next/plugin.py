@@ -12,6 +12,7 @@ from qgis.PyQt.QtWidgets import QAction, QToolBar
 from . import config
 from .api.client import MapflowApi
 from .api.http import Http
+from .api.wayback import WaybackApi
 from .controller import Controller
 from .core import guard
 from .core.guard import guarded
@@ -26,6 +27,7 @@ from .services.imagery import Imagery
 from .services.processings import Processings
 from .services.results import Results
 from .services.session import Session
+from .services.wayback import Wayback
 from .settings import Settings
 from .ui.dock import MapflowDock
 from .ui.icons import app_icon
@@ -212,10 +214,11 @@ class MapflowNextPlugin:
         imagery = Imagery(api)
         layers = self.layers = MapLayers(self.iface, domain=cfg.domain)
         results = Results(api, layers, settings)
+        wayback = Wayback(WaybackApi(http, cfg.wayback_relay_url))
         self.dock = MapflowDock(catalogue, cfg.links, self.iface.mainWindow())
         self.controller = Controller(self.iface, self.dock.content, session, processings, imagery, results,
-                                     layers, api, catalogue, settings)
-        self.services = [http, session, processings, imagery, results]
+                                     layers, api, catalogue, settings, wayback=wayback)
+        self.services = [http, session, processings, imagery, results, wayback]
         if hasattr(self.iface, "addTabifiedDockWidget"):
             self.iface.addTabifiedDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock, [], True)
         else:

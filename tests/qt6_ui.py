@@ -340,6 +340,51 @@ def _run():
     check(not run.source_group_titles and run.find_link.isVisibleTo(run) and not run.groups_box.count(),
           "one source again: the groups are gone and the search link is back")
 
+    # Esri Wayback (spec/002_G): its dates under its row for one image, two dates for change detection
+    from mapflow_next.ui.run_page import WaybackDate, WaybackSlot, WaybackView
+    dates = [WaybackDate("2025-03-20", "20 Mar 2025 · 0.3 m"), WaybackDate("2013-10-14", "14 Oct 2013 · less detail")]
+    wayback_rows = rows + [ImageryRow(key="wayback", title="Esri Wayback", meta="20 Mar 2025 · zoom 18", price="Free",
+                                      previewable=True)]
+    picked = recorder(run.waybackDateChosen)
+    run.set_imagery(wayback_rows, "wayback", wayback=WaybackView(slots=[WaybackSlot(
+        "", dates, "2025-03-20", "Captured 20 Mar 2025 over your whole area.")]))
+    spin()
+    panel = run.wayback_panel
+    check(panel.isVisibleTo(run) and run.rows_box.indexOf(panel) == run.rows_box.indexOf(run._wayback_row) + 1
+          and run.wayback_combos[0].count() == 2 and run.wayback_notes[0].isVisibleTo(run),
+          "one image: the dates of Esri Wayback sit right under its row, with the note of the area")
+    run.scroll.ensureWidgetVisible(panel)
+    spin()
+    shot(content, "q6-03d-run-wayback-one")
+    run.wayback_combos[0].setCurrentIndex(1)
+    run.wayback_combos[0].activated.emit(1)
+    check(picked == [(0, "2013-10-14")], f"choosing a date says which ({picked})")
+    run.set_imagery(rows + wayback_rows[-1:], "provider:mapbox")
+    spin()
+    check(not panel.isVisibleTo(run) and run.rows_box.indexOf(panel) < 0, "another row chosen: the dates go")
+    asked = recorder(run.waybackRetry)
+    compared = recorder(run.waybackCompare)
+    run.set_wayback_pair(WaybackView(status="Finding images… 2 dates so far", slots=[
+        WaybackSlot("Image 1", dates, "2013-10-14"), WaybackSlot("Image 2", dates, "2025-03-20")], compare=False))
+    spin()
+    run.scroll.ensureWidgetVisible(run.imagery_card)
+    spin()
+    shot(content, "q6-03c-run-wayback-pair")
+    check(panel.isVisibleTo(run) and run.wayback_box.indexOf(panel) >= 0 and len(run.wayback_combos) == 2
+          and not run._rows and run.wayback_compare.isVisibleTo(run)
+          and [t.text() for t in run.wayback_slot_titles] == ["Image 1", "Image 2"],
+          "change detection: two dates in place of the rows, with Compare on the map")
+    run.wayback_compare.click()
+    run.set_wayback_pair(WaybackView(error="Esri Wayback is not answering. Try again in a minute.", retry=True))
+    spin()
+    run.wayback_retry.click()
+    check(compared and asked and run.wayback_error.isVisibleTo(run) and not run.wayback_combos,
+          "Compare and Try again emit their signals; an error shows without dates")
+    run.set_imagery(rows, "provider:mapbox")
+    spin()
+    check(not panel.isVisibleTo(run) and run.wayback_box.indexOf(panel) < 0 and len(run._rows) == len(rows),
+          "one source again after change detection: the rows are back, the dates gone")
+
 
 @step("tile login alert")
 def _tile_alert():

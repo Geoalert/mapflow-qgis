@@ -3130,14 +3130,15 @@ def test_payload_of_two_sources_takes_credentials_per_index():
 
 
 def test_issues_name_the_missing_source():
-    draft = _source_draft(2, extra_imagery=[])
+    draft = _source_draft(3, extra_imagery=[_tile_choice(zoom=17)])
     project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
     texts = [i.text for i in draft.issues(project, status) if i.field == "imagery"]
-    assert texts == ["Choose imagery for Image 2."]
-    assert _source_draft(2).issues(project, status) == []
+    assert texts == ["Choose imagery for Image 3."]
+    other = _tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17)
+    assert _source_draft(3, extra_imagery=[_tile_choice(zoom=17), other]).issues(project, status) == []
     draft.imagery = None
     assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == \
-        ["Choose imagery for Image 1.", "Choose imagery for Image 2."]
+        ["Choose imagery for Image 1.", "Choose imagery for Image 3."]
     one = _source_draft(1)
     one.imagery = None
     assert [i.text for i in one.issues(project, status) if i.field == "imagery"] == ["Choose imagery."]
@@ -3217,12 +3218,25 @@ def test_fit_sources_removes_kinds_a_several_source_model_refuses():
 
 
 def test_fit_sources_keeps_provider_and_tile_choices():
-    draft = _source_draft(2)
+    draft = _source_draft(3)
     tile = _tile_choice(zoom=17)
-    draft.extra_imagery = [tile]
+    draft.extra_imagery = [tile, None]
     before = draft.imagery
     draft.fit_sources()
-    assert draft.imagery is before and draft.extra_imagery == [tile]
+    assert draft.imagery is before and draft.extra_imagery == [tile, None]
+
+
+def test_change_detection_takes_esri_wayback_only():
+    """spec/002_G § Change detection: any model with exactly two sources, on two dates of Esri Wayback."""
+    draft = _source_draft(2)
+    assert draft.change_detection and not _source_draft(3).change_detection and not _source_draft(1).change_detection
+    draft.extra_imagery = [_tile_choice(zoom=17)]
+    draft.fit_sources()
+    assert draft.imagery is None and draft.extra_imagery == [None]
+    older, newer = _wayback_choice(48232, "2013-10-14"), _wayback_choice(10, "2024-05-01")
+    draft.imagery, draft.extra_imagery = newer, [older]
+    draft.fit_sources()
+    assert draft.imagery is newer and draft.extra_imagery == [older]
 
 
 def test_fit_sources_cuts_the_list_to_the_model():
@@ -3287,14 +3301,22 @@ def test_issues_of_a_several_source_draft():
     def texts(draft):
         return [i.text for i in draft.issues(project, status) if i.field == "imagery"]
 
-    draft = _labelled_draft(["before", "after"])
+    draft = _labelled_draft(["before", "middle", "after"], extra_imagery=[_tile_choice(zoom=17), None])
+    draft.extra_imagery = [_tile_choice(zoom=17), _tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17)]
     assert texts(draft) == []
-    draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
+    draft.extra_imagery[1] = ImageryChoice.from_mosaic("m", "A")
     assert texts(draft) == ["After: Choose a data provider or a QGIS tile layer."]
-    draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
+    draft.extra_imagery[1] = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)
     assert texts(draft) == ["Before and After are the same imagery. Choose a different one for each image."]
-    draft.extra_imagery = [None]
+    draft.extra_imagery[1] = None
     assert texts(draft) == ["Choose imagery for After."]
+    # change detection: two dates of Esri Wayback
+    pair = _labelled_draft(["image1", "image2"])
+    assert texts(pair) == ["Choose two dates of Esri Wayback."]
+    pair.imagery, pair.extra_imagery = _wayback_choice(1, "2020-01-01"), [_wayback_choice(2, "2020-01-01")]
+    assert texts(pair) == ["Both images are of one date. Choose two different dates."]
+    pair.extra_imagery = [_wayback_choice(2, "2021-06-30")]
+    assert texts(pair) == []
     # nothing of this for one source
     one = _source_draft(1)
     one.imagery = ImageryChoice.from_mosaic("m", "A")
@@ -3725,3 +3747,104 @@ def test_wayback_new_point_stops_the_old_chains_and_stop_ends_everything():
     assert len(api.pending("tilemap")) == 2
     wayback.stop()
     assert not api.calls
+
+
+# ---------- Esri Wayback in the run form (spec/002_G § The source, § One image, § Change detection) ----------
+
+def _wayback_choice(release, captured, zoom=18, date=None, less_detail=False):
+    from mapflow_next.core.wayback import WaybackImage
+    return ImageryChoice.from_wayback(WaybackImage(release, captured, 0.3, "Maxar", zoom, less_detail), date)
+
+
+def test_wayback_choice_sends_one_release_by_imagery_search():
+    choice = _wayback_choice(48232, "2013-10-14", zoom=17, date="2013-10-12")
+    assert choice.source_params() == {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["48232"],
+                                                        "zoom": 17, "acquisitionDate": "2013-10-12"}}
+    assert "acquisitionDate" not in _wayback_choice(48232, "2013-10-14").source_params()["imagerySearch"]
+    assert choice.price_per_km2 == 0.0 and choice.source_name == "Esri Wayback"
+    assert choice.label == "Esri Wayback · 14 Oct 2013 · zoom 17" and choice.allowed_with_several_sources
+    # the date sent changes no price: the cost is not asked again for it
+    assert choice.identity == _wayback_choice(48232, "2013-10-14", zoom=17).identity
+    assert choice.identity != _wayback_choice(48233, "2013-10-14", zoom=17).identity
+    from mapflow_next.core.draft import processing_meta
+    assert processing_meta(choice)["source"] == "esri wayback"
+    empty = ImageryChoice.from_wayback(None)
+    assert empty.kind == "wayback" and empty.wayback is None
+    with pytest.raises(ValueError):
+        empty.source_params()
+
+
+def test_wayback_one_image_waits_for_a_date():
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+    draft = _source_draft(1)
+    draft.imagery = ImageryChoice.from_wayback(None)
+    assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == ["Choose a date of Esri Wayback."]
+    draft.imagery = _wayback_choice(48232, "2013-10-14")
+    assert [i for i in draft.issues(project, status) if i.field == "imagery"] == []
+    assert draft.payload("project-1")["params"]["sourceParams"]["imagerySearch"]["imageIds"] == ["48232"]
+    assert draft.estimate().imagery_price == 0.0
+
+
+def test_wayback_pair_goes_older_first_on_one_zoom():
+    from mapflow_next.core.draft import ordered_pair
+    newer = _wayback_choice(10, "2024-05-01", zoom=19, date="2024-05-03")
+    older = _wayback_choice(48232, "2013-10-14", zoom=17, date="2013-10-12", less_detail=True)
+    first, second = ordered_pair(newer, older)
+    assert (first.wayback.release, second.wayback.release) == (48232, 10)
+    assert first.zoom == second.zoom == 17 and first.wayback.zoom == second.wayback.zoom == 17
+    assert (first.acquisition_date, second.acquisition_date) == ("2013-10-12", "2024-05-03")
+    draft = _source_draft(2)
+    draft.imagery, draft.extra_imagery = first, [second]
+    sources = draft.payload("project-1")["params"]["sources"]
+    assert [s["imagerySearch"]["imageIds"] for s in sources] == [["48232"], ["10"]]
+    assert {s["imagerySearch"]["zoom"] for s in sources} == {17}
+
+
+def test_wayback_day_text():
+    from mapflow_next.core.wayback import day_text
+    assert day_text("2013-10-04") == "4 Oct 2013" and day_text("") == "" and day_text(None) == ""
+    assert day_text("not a date") == ""
+
+
+def test_wayback_model_zoom_on_the_model():
+    model = Model.from_api(dict(BUILDINGS, requirements={"sources": {"xyz": {"required": {"min_zoom": 14,
+                                                                                          "max_zoom": 15}}}}))
+    assert model.wayback_zoom == 15 and Model.from_api(BUILDINGS).wayback_zoom == 18
+
+
+def test_wayback_processing_card_names_the_image_by_its_date():
+    """§ The processing card: "14 Oct 2013 · Esri Wayback, zoom 19", for one image and for each of two."""
+    from mapflow_next.core.models import SourceInfo
+    from mapflow_next.ui.processings_page import source_info_text, source_lines
+    params = {"sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["48232"], "zoom": 19,
+                                                 "acquisitionDate": "2013-10-14"}}}
+    info = SourceInfo.from_params(params)
+    assert info.is_wayback and source_info_text(info, {}, {}) == "14 Oct 2013 · Esri Wayback, zoom 19"
+    undated = SourceInfo.from_params({"sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback",
+                                                                         "imageIds": ["1"], "zoom": 17}}})
+    assert source_info_text(undated, {}, {}) == "Esri Wayback, zoom 17"
+    assert not SourceInfo.from_params({"sourceParams": {"imagerySearch": {"dataProvider": "maxar",
+                                                                          "imageIds": ["x"]}}}).is_wayback
+    data = processing_json("cd", "OK", 100)
+    data["sources"] = [
+        {"index": index, "label": f"image{index + 1}", "sourceParams": {"imagerySearch": {
+            "dataProvider": "esri_wayback", "imageIds": [release], "zoom": 17, "acquisitionDate": day}}}
+        for index, (release, day) in enumerate((("48232", "2013-10-14"), ("10", "2024-05-03")))]
+    processing = Processing.from_api(data)
+    assert processing.is_multi_source
+    assert source_lines(processing, {}, {}) == ["14 Oct 2013 · Esri Wayback, zoom 17",
+                                                "3 May 2024 · Esri Wayback, zoom 17"]
+
+
+def test_wayback_found_images_without_any_date_is_an_error_not_none():
+    """§ Errors: Esri finds images but sends none of their dates: a message with Try again, not "no images"."""
+    from mapflow_next.services.wayback import NO_DATES
+    from mapflow_next.config import WAYBACK_METADATA_RETRIES
+    wayback, api, _clock = _wayback(17)
+    api.take("tilemap")["done"]({"data": [1], "select": [95], "size": [1]})
+    api.take("tilemap")["done"]({"data": [0]})
+    for _ in range(WAYBACK_METADATA_RETRIES + 1):
+        api.take("capture", release=95)["failed"](_timeout())
+    assert wayback.images == [] and not wayback.searching and wayback.error == NO_DATES
+    wayback.retry()
+    assert wayback.error == "" and api.pending("capture")

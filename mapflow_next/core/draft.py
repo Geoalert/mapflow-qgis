@@ -12,11 +12,16 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 
 from .models import BillingType, DataProvider, Model, Project, UserStatus
 from .tile_layers import TileOffer, TileParams, nearest_zoom, user_defined
+from .wayback import WaybackImage, day_text, same_zoom
+from .wayback import source_params as wayback_source_params
 
 MIN_BILLED_AREA_KM2 = 1.0
 # The imagery kinds a processing with several sources takes (the server refuses the others)
-MULTI_SOURCE_KINDS = frozenset({"provider", "tile"})
+MULTI_SOURCE_KINDS = frozenset({"provider", "tile", "wayback"})
 MIN_ORDER = "min_order"     # Issue.code: the area is smaller than the imagery's provider sells
+# Issue.code: Run waits for the capture date of a chosen Esri Wayback image over the area. It holds the run, not the
+# cost: the date changes nothing the cost depends on
+WAITING = "waiting"
 
 
 @dataclass
@@ -33,8 +38,8 @@ class AreaOfInterest:
 
 @dataclass
 class ImageryChoice:
-    """Where the pixels come from. Exactly one of the four kinds."""
-    kind: str                                   # provider | my_imagery | catalog | tile
+    """Where the pixels come from. Exactly one of the five kinds."""
+    kind: str                                   # provider | my_imagery | catalog | tile | wayback
     label: str
     provider: Optional[DataProvider] = None     # kind == provider
     zoom: Optional[int] = None
@@ -45,6 +50,16 @@ class ImageryChoice:
     tile_layer_id: Optional[str] = None         # kind == tile: the QGIS layer…
     tile_name: str = ""                         # …its name
     tile_params: Optional[TileParams] = field(default=None, repr=False)     # …and what is sent for it
+    wayback: Optional[WaybackImage] = None      # kind == wayback: the image; None while no date is chosen
+    acquisition_date: Optional[str] = None      # kind == wayback: the date sent with the run, YYYY-MM-DD
+
+    @classmethod
+    def from_wayback(cls, image: Optional[WaybackImage], acquisition_date: Optional[str] = None) -> "ImageryChoice":
+        """An Esri Wayback image (spec/002_G). None: Esri Wayback is chosen, a date not yet."""
+        if image is None:
+            return cls("wayback", "Esri Wayback")
+        return cls("wayback", f"Esri Wayback · {day_text(image.captured) or 'no date'} · zoom {image.zoom}",
+                   zoom=image.zoom, wayback=image, acquisition_date=acquisition_date)
 
     @classmethod
     def from_provider(cls, provider: DataProvider, zoom: Optional[int] = None) -> "ImageryChoice":
@@ -82,8 +97,14 @@ class ImageryChoice:
     @property
     def identity(self) -> tuple:
         """What tells one imagery choice from another (the key of the cost answer)."""
-        source = (self.provider.name if self.provider else self.tile_layer_id if self.kind == "tile"
-                  else self.mosaic_id)
+        if self.provider:
+            source = self.provider.name
+        elif self.kind == "tile":
+            source = self.tile_layer_id
+        elif self.kind == "wayback":
+            source = self.wayback.release if self.wayback else None     # the date sent changes no price
+        else:
+            source = self.mosaic_id
         kind = self.tile_params.source_type if self.tile_params else ""
         address = self.tile_params.url if self.tile_params else ""
         return self.kind, source, kind, address, self.zoom, tuple(self.image_ids)
@@ -93,6 +114,8 @@ class ImageryChoice:
         """The imagery's provider as a person reads it."""
         if self.kind == "tile":
             return "QGIS tile layer"
+        if self.kind == "wayback":
+            return "Esri Wayback"
         if self.kind == "provider" and self.provider:
             return self.provider.display_name
         if self.kind == "catalog":
@@ -111,14 +134,16 @@ class ImageryChoice:
             return self.provider.name == other.provider.name and self.zoom == other.zoom
         if self.kind == "tile":
             return self.tile_params.url == other.tile_params.url
+        if self.kind == "wayback":
+            return bool(self.wayback and other.wayback and self.wayback.captured == other.wayback.captured)
         return False
 
     @property
     def price_per_km2(self) -> Optional[float]:
-        """Known locally for basemaps; your own imagery is free; catalog prices come from /cost."""
+        """Known locally for basemaps; your own imagery and Esri Wayback are free; catalog prices come from /cost."""
         if self.kind == "provider" and self.provider:
             return self.provider.price_at(self.zoom)
-        if self.kind == "my_imagery":
+        if self.kind in ("my_imagery", "wayback"):
             return 0.0
         return None
 
@@ -140,7 +165,20 @@ class ImageryChoice:
             if self.zoom is not None:
                 params["zoom"] = int(self.zoom)
             return {"imagerySearch": params}
+        if self.kind == "wayback":
+            if self.wayback is None:
+                raise ValueError("No Esri Wayback date is chosen")
+            return wayback_source_params(self.wayback, self.acquisition_date)
         raise ValueError(f"Unknown imagery kind {self.kind}")
+
+
+def ordered_pair(first: ImageryChoice, second: ImageryChoice) -> Tuple[ImageryChoice, ImageryChoice]:
+    """Change detection on Esri Wayback (spec/002_G § Change detection): the older image first, both on the lower
+    of their zooms. At different zooms, a difference in detail would come out as changes."""
+    pair = sorted((first, second), key=lambda choice: choice.wayback.captured)
+    images = same_zoom([choice.wayback for choice in pair])
+    return tuple(ImageryChoice.from_wayback(image, choice.acquisition_date)
+                 for image, choice in zip(images, pair))
 
 
 def processing_meta(imagery: "ImageryChoice", version: str = "") -> Dict[str, str]:
@@ -151,6 +189,8 @@ def processing_meta(imagery: "ImageryChoice", version: str = "") -> Dict[str, st
         source = "my imagery"
     elif imagery.kind == "tile":
         source = imagery.tile_params.meta_source
+    elif imagery.kind == "wayback":
+        source = "esri wayback"
     else:
         source = "imagery search"
     meta = {"source-app": "qgis", "source": source}
@@ -228,6 +268,12 @@ class RunDraft:
     def source_count(self) -> int:
         return self.model.source_count if self.model else 1
 
+    @property
+    def change_detection(self) -> bool:
+        """Two images of one place: any model with exactly two sources, whatever their labels. It runs on two dates
+        of Esri Wayback (spec/002_G § Change detection)."""
+        return self.source_count == 2
+
     def titled(self, index: int, text: str) -> str:
         """`text` about the source at `index`: with several sources it starts with the source's title."""
         return f"{self.model.source_title(index)}: {text}" if self.source_count > 1 else text
@@ -256,15 +302,21 @@ class RunDraft:
 
     def fit_sources(self) -> None:
         """Make the choices fit the model. One source: no extra sources. Several: as many extra sources as the
-        model has, and a kind the server refuses (My imagery, catalog) becomes "not chosen". Idempotent."""
+        model has, and a kind the server refuses (My imagery, catalog) becomes "not chosen"; change detection takes
+        only Esri Wayback. Idempotent."""
         if self.source_count == 1:
             self.extra_imagery = []
             return
         self.extra_imagery = list(self.extra_imagery)[:self.source_count - 1]
-        if self.imagery is not None and not self.imagery.allowed_with_several_sources:
+
+        def fits(choice: Optional[ImageryChoice]) -> bool:
+            if choice is None:
+                return False
+            return choice.kind == "wayback" if self.change_detection else choice.allowed_with_several_sources
+
+        if self.imagery is not None and not fits(self.imagery):
             self.imagery = None
-        self.extra_imagery = [c if c is not None and c.allowed_with_several_sources else None
-                              for c in self.extra_imagery]
+        self.extra_imagery = [c if fits(c) else None for c in self.extra_imagery]
 
     def duplicate_sources(self) -> List[Tuple[int, int]]:
         """Pairs (i, j), i < j, of sources that are the same imagery."""
@@ -320,7 +372,9 @@ class RunDraft:
             if status and status.max_aois and area.polygons > status.max_aois:
                 found.append(Issue("area", f"Use up to {status.max_aois} polygons in one processing "
                                            f"(this layer has {area.polygons})."))
-        if self.source_count > 1:
+        if self.change_detection:
+            found.extend(self._pair_issues())
+        elif self.source_count > 1:
             for i, choice in enumerate(self.source_choices()):
                 title = self.model.source_title(i)
                 if choice is None:
@@ -335,6 +389,9 @@ class RunDraft:
         if not self.imagery:
             if self.source_count == 1:
                 found.append(Issue("imagery", "Choose imagery."))
+        elif self.imagery.kind == "wayback" and self.imagery.wayback is None:
+            if self.source_count == 1:
+                found.append(Issue("imagery", "Choose a date of Esri Wayback."))
         else:
             # The plan access and the minimum order are checked for source 0 only: catalog and My imagery are
             # not offered for a processing with several sources (the server refuses them).
@@ -360,6 +417,15 @@ class RunDraft:
                     found.append(Issue("account", f"This run needs {self.processed_area.area_km2:,.2f} km²; you have "
                                                   f"{status.remaining_area_km2:,.2f} km² left."))
         return found
+
+    def _pair_issues(self) -> List[Issue]:
+        """Change detection: two images of Esri Wayback, of two dates."""
+        first, second = self.source_choices()
+        if any(c is None or c.kind != "wayback" or c.wayback is None for c in (first, second)):
+            return [Issue("imagery", "Choose two dates of Esri Wayback.", sources=(0, 1))]
+        if first.same_source(second):
+            return [Issue("imagery", "Both images are of one date. Choose two different dates.", sources=(0, 1))]
+        return []
 
     def min_order(self, status=None) -> Tuple[float, str]:
         """(km², source name): the smallest order the chosen imagery's provider sells; 0 when it has no minimum."""

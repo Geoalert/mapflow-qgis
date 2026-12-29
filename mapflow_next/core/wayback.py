@@ -118,6 +118,15 @@ def esri_rings(geometry: dict) -> List[Any]:
     return []
 
 
+def day_text(day: Optional[str]) -> str:
+    """YYYY-MM-DD → "14 Oct 2013", as the form and the card name a capture date; "" for no date."""
+    try:
+        when = datetime.strptime(day or "", "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return f"{when.day} {when:%b %Y}"
+
+
 def capture_date(milliseconds: float) -> str:
     """`SRC_DATE2` (milliseconds UTC) → YYYY-MM-DD. Not `fromtimestamp`: Windows refuses the dates before 1970."""
     return (datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=milliseconds)).date().isoformat()

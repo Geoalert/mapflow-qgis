@@ -12,7 +12,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from .tile_layers import host_of
-from .wayback import ESRI_WAYBACK
+from .wayback import ESRI_WAYBACK, FALLBACK_ZOOM, model_zoom
 
 
 def parse_datetime(value: Any) -> Optional[datetime]:
@@ -155,6 +155,7 @@ class Model:
     created: Optional[datetime] = None
     recommended_zoom: Optional[int] = None      # requirements › sources › xyz › recommended, when Mapflow sets it
     sources: List[WorkflowSource] = field(default_factory=list)
+    wayback_zoom: int = FALLBACK_ZOOM           # the zoom it gets Esri Wayback images on (spec/002_G § Zoom)
 
     @property
     def source_count(self) -> int:
@@ -188,7 +189,8 @@ class Model:
                    display_name=str(data.get("displayName") or "").strip(),
                    created=parse_datetime(data.get("created")),
                    recommended_zoom=_recommended_zoom(data.get("requirements")),
-                   sources=WorkflowSource.list_from_api(data.get("sources")))
+                   sources=WorkflowSource.list_from_api(data.get("sources")),
+                   wayback_zoom=model_zoom(data.get("requirements")))
 
     @property
     def is_custom(self) -> bool:
@@ -539,6 +541,11 @@ class SourceInfo:
     def host(self) -> str:
         """The host of a custom tile address: all that a card shows of it, since an address can carry a key."""
         return host_of(self.url)
+
+    @property
+    def is_wayback(self) -> bool:
+        """An Esri Wayback image: `image_ids` holds its release."""
+        return self.kind == "catalog" and self.provider.lower() == ESRI_WAYBACK
 
     @classmethod
     def from_params(cls, params: Optional[dict]) -> "SourceInfo":

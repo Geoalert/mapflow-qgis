@@ -790,7 +790,15 @@ def valid_processing(body) -> bool:
 
 
 def _valid_source(item) -> bool:
-    """One item of `params.sources`: a data provider or a user-defined address (the MVP, § 2.3)."""
+    """One item of `params.sources`: a data provider, a user-defined address (the MVP, § 2.3) or an image of a search,
+    as change detection on Esri Wayback sends (the backend's ImagerySearchParams: imageIds not empty, zoom a number)."""
+    if "imagerySearch" in item:
+        search = item["imagerySearch"]
+        return isinstance(search, dict) and isinstance(search.get("dataProvider"), str) \
+            and isinstance(search.get("imageIds"), list) and bool(search["imageIds"]) \
+            and all(isinstance(i, str) for i in search["imageIds"]) \
+            and isinstance(search.get("zoom"), int) and not isinstance(search.get("zoom"), bool) \
+            and isinstance(search.get("acquisitionDate", ""), str)
     if "dataProvider" in item:
         provider = item["dataProvider"]
         return isinstance(provider, dict) and isinstance(provider.get("providerName"), str) \

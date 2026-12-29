@@ -1,3 +1,9 @@
+## 4.2.0
+    - Esri Wayback: any model on tile imagery can run on a dated image of Esri's World Imagery archive, free. Choose Esri Wayback with the imagery, then a capture date under it: the dates are those of your area, and the newest image in full detail is chosen first. The date of the image over your area goes with the run; with several dates over it, the features have none and the form says so
+    - Change detection runs on two dates of Esri Wayback: the form finds the images of your area and chooses the newest and the oldest in full detail; choose other dates under Image 1 and Image 2. The older one goes first, both on one zoom. Compare on the map splits the map between the two dates
+    - Change detection results split the map between their two images, each named by its date; drag the line to compare
+    - The processing card names an Esri Wayback image by its date: "14 Oct 2013 · Esri Wayback, zoom 19". Run again brings back the dates of that run
+
 ## 4.1.0
     - Released as the `mapflow` plugin on plugins.qgis.org: it replaces the 3.x Mapflow plugin. QGIS 3.28 or later; sign in again, and set the output folder again if you changed it
     - Multi-source processings: choose one imagery source for each source of a multi-source model; the processing card shows every source and each source's raster layer is added to the map

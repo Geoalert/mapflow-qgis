@@ -20,6 +20,7 @@ from ..core.wayback import (AreaDate, Capture, Chain, EsriError, Release, Waybac
 from ..qgis_bridge.wayback import date_shares
 
 UNAVAILABLE = "Esri Wayback is not answering. Try again in a minute."
+NO_DATES = "Esri Wayback sent none of the capture dates of its images here. Try again in a minute."
 
 Point = Tuple[float, float]                     # (longitude, latitude), rounded as the search point is
 ChainKey = Tuple[Point, int]                    # the point and the zoom of a chain
@@ -120,13 +121,22 @@ class Wayback(QObject):
 
     @property
     def error(self) -> str:
-        """Why there are no images: Esri is unavailable. "" otherwise, even with none found."""
+        """Why there are no images: Esri is unavailable, or it found images and sent none of their dates. "" otherwise,
+        even with none found."""
         if self.point is None:
             return ""
         if self._releases_failed:
             return UNAVAILABLE
-        chain = self._chains.get((self.point, search_zoom(self.zoom)))
-        return UNAVAILABLE if chain is not None and (chain.unavailable or chain.failed_all) else ""
+        searched = search_zoom(self.zoom)
+        chain = self._chains.get((self.point, searched))
+        if chain is None:
+            return ""
+        if chain.unavailable or chain.failed_all:
+            return UNAVAILABLE
+        keys = [(release.number, self.point, searched) for release in chain.found]
+        if chain.ended and keys and all(key in self._capture_failed for key in keys):
+            return NO_DATES
+        return ""
 
     def _current_chains(self, point: Optional[Point] = None, zoom: Optional[int] = None) -> List[ChainKey]:
         """The chain at the search zoom, and the one at the model's zoom when that is finer."""
