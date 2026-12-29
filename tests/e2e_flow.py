@@ -6311,9 +6311,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
     plugin uses it (a request, a layer source), an address that goes back to the server is not changed, the saved
     sign-in is the same, and the report names the domain. The variable is removed in a `finally`."""
     import dataclasses
-    key = "variables/mapflow_ru"
-    settings = QgsSettings()
-    saved_value = settings.value(key)
+    saved_variables = QgsApplication.customVariables()      # QGIS knows the settings key: 4.2 changed it
     real_nam = None
     plugin = None
     try:
@@ -6327,7 +6325,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
         check(first.services[1].config.domain == "mapflow.ai", "RU: …and uses the default domain")
         first.unload()
 
-        settings.setValue(key, " True ")
+        QgsApplication.setCustomVariable("mapflow_ru", " True ")
         plugin = classFactory(iface)
         plugin.initGui()
         plugin.toggle(True)
@@ -6451,10 +6449,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
     finally:
         if real_nam is not None:
             plugin.services[0]._nam = real_nam
-        if saved_value is None:
-            settings.remove(key)
-        else:
-            settings.setValue(key, saved_value)
+        QgsApplication.setCustomVariables(saved_variables)
         if plugin is not None:
             plugin.unload()
         wait_until(lambda: False, 0.2)

@@ -317,8 +317,9 @@ def test_sign_in_addresses():
     production = Config("production", "https://whitemaps-production.mapflow.ai/rest")
     assert production.authorize_url == "https://auth.mapflow.ai/auth/realms/mapflow/protocol/openid-connect/auth"
     assert production.redirect_uri == "http://127.0.0.1:7070/qgis"
-    settings = {"variables/mapflow_env": "staging", "mapflow_next/auth_url": "http://localhost:9/oidc/"}
-    staging = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})())
+    settings = {"mapflow_next/auth_url": "http://localhost:9/oidc/"}
+    staging = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})(),
+                          {"mapflow_env": "staging"})
     assert staging.server == "https://whitemaps-staging.mapflow.ai/rest"
     assert staging.token_url == "http://localhost:9/oidc/token"
 
@@ -337,8 +338,8 @@ def test_sign_in_host_of_each_environment(env, base):
 
 @pytest.mark.parametrize("env", ["production", "staging", "internal", "duty"])
 def test_sign_in_override_wins_in_every_environment(env):
-    settings = {"variables/mapflow_env": env, "mapflow_next/auth_url": "http://localhost:9/oidc/"}
-    config = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})())
+    settings = {"mapflow_next/auth_url": "http://localhost:9/oidc/"}
+    config = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})(), {"mapflow_env": env})
     assert config.token_url == "http://localhost:9/oidc/token"
     assert config.authorize_url == "http://localhost:9/oidc/auth"
 
@@ -358,13 +359,13 @@ WEB_PREFIX = {"production": "app", "staging": "app", "internal": "app", "duty": 
 
 
 def _load(domain=None, env=None, **overrides):
-    values = {}
+    variables = {}
     if domain is not None:
-        values["variables/mapflow_ru"] = domain
+        variables["mapflow_ru"] = domain
     if env is not None:
-        values["variables/mapflow_env"] = env
-    values.update({f"mapflow_next/{key}": value for key, value in overrides.items()})
-    return load_config(type("S", (), {"value": lambda self, k, d=None: values.get(k, d)})())
+        variables["mapflow_env"] = env
+    values = {f"mapflow_next/{key}": value for key, value in overrides.items()}
+    return load_config(type("S", (), {"value": lambda self, k, d=None: values.get(k, d)})(), variables)
 
 
 @pytest.mark.parametrize("value", ["true", "TRUE", " True ", "tRuE\n", True])

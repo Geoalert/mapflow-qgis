@@ -160,17 +160,22 @@ class Config:
         return f"credentials/{self.env}/refresh_token"
 
 
-def load_config(settings=None) -> Config:
+def load_config(settings=None, variables=None) -> Config:
     """Environment from the QGIS global variable `mapflow_env` (as in the current plugin).
     The global variable `mapflow_ru`, `true` in any case, switches every address to the domain `mapflow.ru`;
     any other value, or none, keeps `mapflow.ai`.
     `mapflow_next/server`, `mapflow_next/auth_url` and `mapflow_next/web_url` override the API, sign-in
-    and Mapflow Web addresses for testing against a local or staging server; they are used as written."""
+    and Mapflow Web addresses for testing against a local or staging server; they are used as written.
+    The variables come from QGIS itself, not from their settings key: QGIS 4.2 moved them from `variables/<name>`
+    to `app/variables/items/<name>/value` and removes the old key when it starts."""
     if settings is None:
         from qgis.core import QgsSettings
         settings = QgsSettings()
-    env = (settings.value("variables/mapflow_env", "") or "production").strip().lower()
-    on = str(settings.value("variables/mapflow_ru", "") or "").strip().lower() == "true"
+    if variables is None:
+        from qgis.core import QgsApplication
+        variables = QgsApplication.customVariables()
+    env = str(variables.get("mapflow_env") or "").strip().lower() or "production"
+    on = str(variables.get("mapflow_ru") or "").strip().lower() == "true"
     domain = RU_DOMAIN if on else DOMAIN
     override = settings.value(f"{SETTINGS_GROUP}/server", "") or ""
     server = override.rstrip("/") or f"https://whitemaps-{env}.{domain}/rest"

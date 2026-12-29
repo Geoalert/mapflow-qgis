@@ -55,8 +55,10 @@ from its default.
 ### QGIS Global Variables (read-only config)
 | Variable | Type | Purpose |
 |----------|------|---------|
-| `variables/mapflow_env` | string | Environment: production/staging/internal/duty. Empty: production |
-| `variables/mapflow_ru` | string | `true`: the plugin uses the domain `mapflow.ru` in place of `mapflow.ai` (`002_api.md` § The `mapflow.ru` domain). Empty: `mapflow.ai` |
+| `mapflow_env` | string | Environment: production/staging/internal/duty. Empty: production |
+| `mapflow_ru` | string | `true`: the plugin uses the domain `mapflow.ru` in place of `mapflow.ai` (`002_api.md` § The `mapflow.ru` domain). Empty: `mapflow.ai` |
+
+Read with `QgsApplication.customVariables()`, not by settings key: QGIS 4.2 changed the key.
 
 The 3.x variables `mapflow_project_id`, `zoom_selector`, `mapflow_raw_error` and `mapflow_max_aois` are
 not read.
