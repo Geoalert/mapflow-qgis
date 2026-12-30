@@ -5824,8 +5824,9 @@ def check_tile_layers(iface, plugin, state, api_url):
               f"below it ({below_heading})")
         controller.chosen_image = None
         controller.refresh_run()
-        check(kinds == ["mosaic", "provider", "tile"] and with_catalog == ["mosaic", "provider", "catalog", "tile"],
-              f"TILE LAYERS: the rows are My imagery, the providers, the catalog image, the tile layers "
+        check(kinds == ["mosaic", "provider", "wayback", "tile"]
+              and with_catalog == ["mosaic", "provider", "wayback", "catalog", "tile"],
+              f"TILE LAYERS: the rows are My imagery, the providers, Esri Wayback, the catalog image, the tile layers "
               f"({kinds}, {with_catalog})")
 
         # ---------- disabled layers ----------

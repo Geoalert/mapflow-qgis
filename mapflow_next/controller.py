@@ -1479,8 +1479,10 @@ class Controller(QObject):
         result (older left). Again: one map, and the previews go."""
         if self._run_compare_open():
             self._end_run_compare()
-            return
-        self._open_run_compare()
+        else:
+            self._open_run_compare()
+        # The layers it adds render the form before the map is split: the button follows here
+        self.refresh_run(keep_name=True)
 
     def _open_run_compare(self) -> None:
         pair = self._wayback_pair()
@@ -1536,6 +1538,7 @@ class Controller(QObject):
             self._end_run_compare()
             if was_open and pair is not None:
                 self._open_run_compare()
+                self.refresh_run(keep_name=True)
 
     # ---------- QGIS tile layers as imagery ----------
 
@@ -1942,8 +1945,11 @@ class Controller(QObject):
 
         hint = f"Recommended for this scenario: {scenario.best_short}" if scenario and scenario.best_short else ""
         if self.draft.change_detection:
-            # Two dates of Esri Wayback; the panel says what is missing
-            run.set_wayback_pair(self._wayback_view(), hint)
+            # Two dates of Esri Wayback; the panel says what is missing, and the draft what is wrong with the pair
+            view = self._wayback_view()
+            if not view.error and all(self.draft.source_choices()):
+                view.error = next((i.text for i in issues if i.field == "imagery" and i.sources), "")
+            run.set_wayback_pair(view, hint)
             imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
             imagery_done = all(self.draft.source_choices()) and not imagery_issue
         elif self.draft.source_count > 1:
