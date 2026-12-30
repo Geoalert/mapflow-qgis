@@ -225,6 +225,7 @@ class MapflowNextPlugin:
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
         self.dock.visibilityChanged.connect(self.action.setChecked)
         self.dock.visibilityChanged.connect(guarded(session.set_active))
+        self.dock.visibilityChanged.connect(guarded(lambda *_: self.controller and self.controller.place_timeline()))
         session.restore()
 
     @guarded

@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from qgis.PyQt.QtCore import QObject, QTimer, QUrl
 from qgis.PyQt.QtGui import QDesktopServices, QPixmap
 from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
-from qgis.core import Qgis, QgsGeometry, QgsProject, QgsVectorLayer
+from qgis.core import Qgis, QgsGeometry, QgsLayerTreeLayer, QgsProject, QgsVectorLayer
 
 from . import config
 from .api.client import MapflowApi
@@ -27,6 +27,7 @@ from .core.models import (BEFORE_AFTER_HINT, HOME, BillingType, CatalogImage, Co
                           offered_models, own_card_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
+from .core.timeline import neighbour, partner
 from .core.wayback import (TILE_URL, AreaDate, WaybackImage, day_text, default_pair, default_single, far_parts,
                            pair_dates, single_date, visible)
 from .qgis_bridge import aoi as aoi_tools
@@ -55,6 +56,7 @@ from .ui.run_page import CostView, ImageryRow, SourceGroupView, WaybackDate, Way
 from .ui.settings_dialog import SettingsDialog
 from .ui.tile_login_alert import ask_tile_login
 from .ui.split_line import SplitLine
+from .ui.wayback_timeline import TimelineDate, TimelineView, WaybackTimeline
 from .ui.start_page import plain, scenario_pixmap
 
 VECTOR_FILTER = "Vector files (*.geojson *.json *.gpkg *.shp *.kml *.kmz *.gml);;All files (*)"
@@ -65,6 +67,7 @@ TILE_GROUP = "QGIS tile layers"          # the heading of the tile layers among 
 PROJECTS_WINDOW_PAGE = 24        # eight rows of three tiles
 EXTENT_PROPERTY = "mapflow_next/extent_of"   # on an area layer made from My imagery: the imagery's name
 ENLARGED_PROPERTY = "mapflow_next/enlarged_for"     # on an area enlarged to a provider's minimum order: the source
+WAYBACK_SETTLE_MS = 400         # the dates over the area are asked for once quick steps between dates end
 WAYBACK_SEARCHING = "Finding Esri Wayback images of your area…"
 WAYBACK_NONE = "No Esri Wayback images of this area."
 WAYBACK_ONE = "Esri Wayback has only one image of this area, and change detection needs two dates."
@@ -90,6 +93,9 @@ class Controller(QObject):
         self.imagery, self.results, self.layers, self.api = imagery, results, layers, api
         # The split map: of a change detection result, and of the two dates chosen in the run form
         self.compare = MapCompare(iface.mapCanvas(), SplitLine)
+        self.timeline = WaybackTimeline(iface.mapCanvas())
+        self._timeline_view: Optional[TimelineView] = None  # what the strip shows; None: nothing to choose there
+        self._timeline_hidden = False                       # × on the strip, until the next area or Show timeline
         self.wayback = wayback
         self.wayback_picks: Dict[int, str] = {}         # Esri Wayback: the capture date chosen per slot of the form
         self._wayback_restored: Dict[int, ImageryChoice] = {}   # Run again: the image of each slot, with its date
@@ -104,6 +110,10 @@ class Controller(QObject):
         self._wayback_follow.setSingleShot(True)
         self._wayback_follow.setInterval(0)
         self._wayback_follow.timeout.connect(self._follow_now)
+        self._wayback_settle = QTimer(self)             # quick steps between dates: Esri is asked after the last
+        self._wayback_settle.setSingleShot(True)
+        self._wayback_settle.setInterval(WAYBACK_SETTLE_MS)
+        self._wayback_settle.timeout.connect(guarded(lambda: self.refresh_run(keep_name=True)))
         self._wayback_render = QTimer(self)             # Esri answers come one by one: one render for a burst
         self._wayback_render.setSingleShot(True)
         self._wayback_render.setInterval(0)
@@ -225,6 +235,13 @@ class Controller(QObject):
         run.waybackRetry.connect(guarded(lambda *_: self.wayback.retry()))
         run.waybackAreaRetry.connect(guarded(lambda *_: self.wayback.retry_area_dates()))
         run.waybackCompare.connect(self.compare_wayback)
+        run.waybackTimeline.connect(guarded(lambda *_: self._hide_timeline(False)))
+        self.timeline.pairChosen.connect(self.on_wayback_pair)
+        self.timeline.compareRequested.connect(self.compare_wayback)
+        self.timeline.retryRequested.connect(guarded(lambda *_: self.wayback.retry()))
+        self.timeline.hideRequested.connect(guarded(lambda *_: self._hide_timeline(True)))
+        self.compare.stepped.connect(self.on_wayback_step)
+        c.stack.currentChanged.connect(guarded(lambda *_: self.place_timeline()))
         self.wayback.changed.connect(self._render_wayback_later)
         self.wayback.areaDatesChanged.connect(self._render_wayback_later)
         self.compare.closed.connect(self._render_wayback_later)
@@ -340,6 +357,8 @@ class Controller(QObject):
                 pass
         self._wayback_render.stop()
         self._wayback_follow.stop()
+        self._wayback_settle.stop()
+        self.timeline.stop()
         if self._projects_request:
             self.api.abort(self._projects_request)
             self._projects_request = 0
@@ -1221,7 +1240,9 @@ class Controller(QObject):
         if aoi is self._wayback_aoi:
             return
         self._wayback_aoi = aoi
-        self._wayback_point = search_point(aoi.geometry) if aoi else None
+        before, self._wayback_point = self._wayback_point, search_point(aoi.geometry) if aoi else None
+        if self._wayback_point != before:
+            self._timeline_hidden = False               # the timeline opens with the area
         self._wayback_far = (far_parts(*self._wayback_point, part_bboxes(aoi.geometry))
                              if self._wayback_point else None)
 
@@ -1247,6 +1268,11 @@ class Controller(QObject):
                 defaults = list(pair) if pair else [None, None]
             else:
                 defaults = [default_single(images)]
+            picked = [slot for slot in range(count) if self.wayback_picks.get(slot) in by_date]
+            if count == 2 and len(picked) == 1:
+                # One date was chosen before the search was over: the other is not the same one
+                other = 1 - picked[0]
+                defaults[other] = partner(images, self.wayback_picks[picked[0]], other)
         found: List[Optional[ImageryChoice]] = []
         for slot in range(count):
             pick, restored = self.wayback_picks.get(slot), self._wayback_restored.get(slot)
@@ -1288,7 +1314,9 @@ class Controller(QObject):
                 state.dates = self.wayback.area_dates(image.release, image.zoom, area)
                 state.pending = self.wayback.area_dates_pending(image.release, image.zoom, area)
                 state.failed = self.wayback.area_dates_failed(image.release, image.zoom, area)
-                if state.dates is None and not state.pending and not state.failed:
+                if state.dates is None and not state.pending and not state.failed and self._wayback_settle.isActive():
+                    state.pending = True                # asked when the steps between dates end
+                elif state.dates is None and not state.pending and not state.failed:
                     self.wayback.ask_area_dates(image.release, image.zoom, area)
                     state.pending = self.wayback.area_dates_pending(image.release, image.zoom, area)
             slots.append(state)
@@ -1424,9 +1452,119 @@ class Controller(QObject):
         restored = self._wayback_restored.get(slot)
         if restored is not None and restored.wayback.captured == key:
             return                                      # the image of Run again, as it is
+        if self.draft.change_detection:
+            # The other date is what the user sees next to this one: it stays, also when it was the default
+            shown = self._shown_dates()[1 - slot]
+            if shown and 1 - slot not in self._wayback_restored:
+                self.wayback_picks[1 - slot] = shown
         self.wayback_picks[slot] = key
         self._wayback_restored.pop(slot, None)
         self.refresh_run()
+
+    # ---------- the timeline over the map, and ‹ › on the split map ----------
+
+    def _shown_dates(self) -> List[str]:
+        """The capture date in each slot of the form as last rendered, "" for none."""
+        dates = [slot.choice.wayback.captured if slot.choice is not None else "" for slot in self._wayback_slots]
+        return (dates + ["", ""])[:2]
+
+    @guarded
+    def on_wayback_pair(self, first: str, second: str) -> None:
+        """Both dates of change detection at once, from the timeline or a step on the split map: older, newer. Each
+        stays in the slot its side has now. One date (`second` ""): the other comes when the search is over."""
+        if not self.draft.change_detection:
+            return
+        shown = self._shown_dates()
+        if second:
+            turned = all(shown) and shown[0] > shown[1]
+            keys = {0: second, 1: first} if turned else {0: first, 1: second}
+        else:
+            known = [image.captured for image in self.wayback.images] if self._wayback_current() else []
+            keys = {1 if known and first == max(known) else 0: first}
+            self.wayback_picks.clear()
+        for slot, key in keys.items():
+            restored = self._wayback_restored.get(slot)
+            if restored is not None and restored.wayback.captured == key:
+                continue                                # the image of Run again, as it is
+            self.wayback_picks[slot] = key
+            self._wayback_restored.pop(slot, None)
+        self._wayback_settle.start()
+        self.refresh_run()
+
+    def _split_steps(self) -> List[Tuple[Optional[str], Optional[str]]]:
+        """For each side of the split map, older first: the date before and the date after that it can go to."""
+        pair = sorted(self._shown_dates())
+        days = [item.key for item in self._timeline_dates()]
+        return [(neighbour(days, pair[side], -1, side, pair[1 - side]),
+                 neighbour(days, pair[side], 1, side, pair[1 - side])) for side in (0, 1)]
+
+    @guarded
+    def on_wayback_step(self, side: int, step: int) -> None:
+        if not self._run_compare_open():
+            return
+        day = self._split_steps()[side][0 if step < 0 else 1]
+        if day is not None:
+            pair = sorted(self._shown_dates())
+            pair[side] = day
+            self.on_wayback_pair(*pair)
+
+    def _timeline_dates(self) -> List[TimelineDate]:
+        """The dates of the drop-downs: those found, and those of Run again that the search does not list."""
+        images = list(self.wayback.images) if self._wayback_current() else []
+        found = {image.captured for image in images}
+        dates = [TimelineDate(image.captured, self._timeline_tip(image), image.less_detail) for image in images]
+        for choice in self._wayback_restored.values():
+            if choice.wayback.captured and choice.wayback.captured not in found:
+                found.add(choice.wayback.captured)
+                tip = f"{self._timeline_tip(choice.wayback)} · of that run"
+                dates.append(TimelineDate(choice.wayback.captured, tip))
+        return dates
+
+    @staticmethod
+    def _timeline_tip(image: WaybackImage) -> str:
+        """"14 Oct 2013 · 0.3 m · Maxar · less detail (z17)"."""
+        parts = [day_text(image.captured)]
+        if image.resolution:
+            parts.append(f"{round(image.resolution, 1):g} m")
+        if image.provider:
+            parts.append(image.provider)
+        if image.less_detail:
+            parts.append(f"less detail (z{image.zoom})")
+        return " · ".join(parts)
+
+    def _set_timeline(self, form: Optional[WaybackView]) -> None:
+        """The strip over the map shows what the form's drop-downs do. None: the form has no two dates to choose."""
+        self._timeline_view = None
+        if form is None or self.draft.aoi is None or self.draft.model is None or self._wayback_far:
+            self.place_timeline()
+            return
+        searching = self.wayback.searching or not self._wayback_current()
+        error = self.wayback.error if self._wayback_current() else ""
+        dates = self._timeline_dates()
+        if searching or error or len(dates) > 1:
+            status = ""
+            if searching:
+                status = f"{_count(len(dates), 'date')} so far" if dates else WAYBACK_SEARCHING
+            picked = tuple(sorted({day for day in self._shown_dates() if day}))
+            self._timeline_view = TimelineView(dates, picked, status, error, form.compare)
+        form.show_timeline = bool(self._timeline_view and self._timeline_hidden and self.timeline.fits)
+        self.place_timeline()
+        if self._run_compare_open():
+            self.compare.set_steps([(before is not None, after is not None) for before, after in self._split_steps()])
+
+    def _hide_timeline(self, hidden: bool) -> None:
+        self._timeline_hidden = hidden
+        self.refresh_run(keep_name=True)
+
+    def place_timeline(self) -> None:
+        """The strip is on the map while the run form is open: not over the results of another tab, nor when the
+        Mapflow panel is closed. Behind another panel of the same tabs, the panel is still open."""
+        if self._stopped:
+            return
+        dock = self.content.parentWidget()
+        panel_open = dock is None or not dock.isHidden()
+        form_open = panel_open and self.content.stack.currentWidget() is self.content.run
+        self.timeline.show_view(self._timeline_view if form_open and not self._timeline_hidden else None)
 
     def _restore_wayback(self, slot: int, source: SourceInfo) -> str:
         """The Esri Wayback image of an earlier processing, with its zoom and the date it sent: Run waits for no
@@ -1499,7 +1637,37 @@ class Controller(QObject):
             return
         self._compare_keys = keys
         self.layers.switch_on(layers)
-        self.compare.open(layers[0], layers[1], tuple(day_text(c.wayback.captured) or "Image" for c in pair))
+        self.compare.open(layers[0], layers[1], self._pair_captions(pair), steps=True)
+
+    @staticmethod
+    def _pair_captions(pair) -> Tuple[str, str]:
+        older, newer = (day_text(choice.wayback.captured) or "Image" for choice in pair)
+        return older, newer
+
+    def _change_run_compare(self, pair: Tuple[ImageryChoice, ImageryChoice]) -> bool:
+        """Other dates in the open comparison: only the image that changed is added, next to the one that stays, and
+        the line of the split map stays in its place. False: the layers are not where the plugin put them."""
+        old, new = self._compare_keys, tuple(self._preview_key(choice) for choice in pair)
+        order = [node.layerId() if isinstance(node, QgsLayerTreeLayer) else ""
+                 for node in self.layers.group().children()]
+        kept = {key: self.layers.previews(key)[0] for key in new if key in old}
+        if new[0] == new[1] or any(layer.id() not in order for layer in kept.values()):
+            return False
+        layers = [kept.get(key) for key in new]
+        if layers[1] is None:                           # the newer one goes right over the older one
+            layers[1] = self._wayback_layer(pair[1], order.index(layers[0].id()) if layers[0] is not None else 0)
+            if layers[1] is None:
+                return False
+            order.insert(order.index(layers[0].id()) if layers[0] is not None else 0, layers[1].id())
+        if layers[0] is None:
+            layers[0] = self._wayback_layer(pair[0], order.index(layers[1].id()) + 1)
+            if layers[0] is None:
+                return False
+        self._compare_keys = new
+        self.layers.switch_on(layers)
+        self.compare.replace(layers[0], layers[1], self._pair_captions(pair))
+        self.layers.remove([layer for key in old if key not in new for layer in self.layers.previews(key)])
+        return True
 
     def _end_run_compare(self) -> None:
         keys, self._compare_keys = self._compare_keys, None
@@ -1535,6 +1703,9 @@ class Controller(QObject):
         keys = tuple(self._preview_key(choice) for choice in pair) if pair else None
         if self._compare_keys is not None and self._compare_keys != keys:
             was_open = self._run_compare_open()
+            if was_open and pair is not None and self._change_run_compare(pair):
+                self.refresh_run(keep_name=True)
+                return
             self._end_run_compare()
             if was_open and pair is not None:
                 self._open_run_compare()
@@ -1949,16 +2120,19 @@ class Controller(QObject):
             view = self._wayback_view()
             if not view.error and all(self.draft.source_choices()):
                 view.error = next((i.text for i in issues if i.field == "imagery" and i.sources), "")
+            self._set_timeline(view)
             run.set_wayback_pair(view, hint)
             imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
             imagery_done = all(self.draft.source_choices()) and not imagery_issue
         elif self.draft.source_count > 1:
+            self._set_timeline(None)
             if compares_before_after(self.draft.model.sources):
                 hint = " ".join(h for h in (BEFORE_AFTER_HINT, hint) if h)
             run.set_source_groups(self._source_groups(status, credits_billing, offers, issues), hint)
             imagery_issue = next((i.text for i in issues if i.field == "imagery"), "")
             imagery_done = all(self.draft.source_choices()) and not imagery_issue
         else:
+            self._set_timeline(None)
             rows, selected = self._imagery_rows(status, credits_billing, offers)
             imagery_issue = next((i.text for i in issues if i.field == "imagery" and self.draft.imagery), "")
             wayback = self._wayback_view() if self._wayback_on() else None

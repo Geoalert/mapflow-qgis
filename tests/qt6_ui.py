@@ -386,6 +386,72 @@ def _run():
           "one source again after change detection: the rows are back, the dates gone")
 
 
+def timeline_views():
+    """What the timeline over the map shows: crowded dates, one of less detail; searching; Esri not answering."""
+    from mapflow_next.ui.wayback_timeline import TimelineDate, TimelineView
+    days = ("2011-08-14", "2013-10-14", "2015-06-02", "2017-04-21", "2019-06-30", "2019-07-20", "2019-09-02",
+            "2021-09-08", "2023-05-17", "2025-03-20")
+    dates = [TimelineDate(day, f"{day} · 0.3 m · Maxar", day < "2012") for day in reversed(days)]
+    return {"pair": TimelineView(dates, ("2013-10-14", "2025-03-20"), compare=False),
+            "less-detail": TimelineView(dates, ("2011-08-14", "2019-07-20"), "10 dates so far", compare=True),
+            "searching": TimelineView(status="Finding Esri Wayback images of your area…"),
+            "error": TimelineView(error="Esri Wayback is not answering. Try again in a minute.")}
+
+
+def shoot_timeline(theme, width=820):
+    from mapflow_next.ui.wayback_timeline import WaybackTimeline
+    canvas = QWidget()
+    canvas.resize(width, 260)
+    canvas.show()
+    strip = WaybackTimeline(canvas)
+    for name, view in timeline_views().items():
+        strip.show_view(view)
+        shot(strip, f"q6-16-timeline-{name}-{theme}")
+    return canvas, strip
+
+
+@step("timeline of Esri Wayback")
+def _timeline():
+    canvas, strip = shoot_timeline("light")
+    views = timeline_views()
+    check(strip.isVisible() and strip.retry_button.isVisible() and not strip.compare_button.isVisible(),
+          "timeline: Esri not answering shows Try again and no Compare")
+    asked = recorder(strip.retryRequested)
+    strip.retry_button.click()
+    strip.show_view(views["pair"])
+    spin()
+    chosen = recorder(strip.pairChosen)
+
+    def at(day):
+        return QPoint(round(strip.x_of(day)), 70)
+
+    QTest.mouseClick(strip, Qt.MouseButton.LeftButton, pos=at("2015-06-02"))
+    check(asked and chosen == [("2015-06-02", "2025-03-20")], f"timeline: a click emits both dates ({chosen})")
+    QTest.mouseMove(strip, at("2013-10-14"))
+    QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=at("2013-10-14"))
+    for day in ("2015-06-02", "2017-04-21"):
+        QTest.mouseMove(strip, at(day))
+        spin()
+    QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=at("2017-04-21"))
+    check(chosen[1:] == [("2017-04-21", "2025-03-20")], f"timeline: a drag emits once, on release ({chosen[1:]})")
+    strip._side = 1
+    strip.setFocus()
+    QTest.keyClick(strip, Qt.Key.Key_Left)
+    check(chosen[2:] == [("2013-10-14", "2023-05-17")], f"timeline: an arrow key moves one date ({chosen[2:]})")
+    QTest.mouseMove(strip, at("2019-06-30"))
+    spin()
+    check("Maxar" in strip.toolTip(), f"timeline: a dot has a tooltip ({strip.toolTip()!r})")
+    canvas.resize(479, 260)
+    spin()
+    check(not strip.isVisible(), "timeline: not on a map narrower than 480 px")
+    canvas.resize(480, 260)
+    spin()
+    check(strip.isVisible() and strip.x() == 10 and strip.geometry().right() < 480, "timeline: back on a wider one")
+    shot(strip, "q6-16-timeline-narrow")
+    strip.stop()
+    canvas.close()
+
+
 @step("tile login alert")
 def _tile_alert():
     from mapflow_next.ui.tile_login_alert import TEXT, TileLoginAlert
@@ -744,6 +810,9 @@ def _dark():
     content.show_signed_in()
     shot(content, "q6-12-dark", QSize(400, 880))
     check(True, "the dock renders with a dark palette")
+    canvas, strip = shoot_timeline("dark")
+    check(strip.isVisible(), "the timeline renders with a dark palette")
+    canvas.close()
 
 
 @step("network: browser sign-in and API calls on Qt 6")

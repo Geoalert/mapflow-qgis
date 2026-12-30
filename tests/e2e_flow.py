@@ -21,8 +21,9 @@ from .qgis_env import FakeIface, start_qgis, wait_until
 
 APP = start_qgis()
 
-from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSlot  # noqa: E402
-from qgis.PyQt.QtGui import QDesktopServices, QPainter  # noqa: E402
+from qgis.PyQt.QtCore import (QCoreApplication, QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, QUrl,  # noqa: E402
+                              pyqtSlot)
+from qgis.PyQt.QtGui import QDesktopServices, QMouseEvent, QPainter  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QAction, QSlider, QToolBar, QToolButton  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QPalette  # noqa: E402
@@ -891,6 +892,172 @@ def plain_image(folder, name, color, box=(37.59, 55.74, 37.62, 55.76)):
         data.GetRasterBand(band).SetColorInterpretation(gdal.GCI_RedBand + band - 1)
     data = None
     return path
+
+
+def check_wayback_timeline(iface, plugin, esri, chosen, wayback_layers):
+    """The timeline over the map and ‹ › on the split map (spec/002_G § Change detection › The timeline). Starts
+    with 2013-10-14 and 2019-06-30 chosen, of three dates; ends with one map."""
+    controller, content, canvas = plugin.controller, plugin.dock.content, iface.canvas
+    run, strip, compare = content.run, controller.timeline, controller.compare
+    from qgis.gui import QgsLayerTreeMapCanvasBridge
+    bridge = QgsLayerTreeMapCanvasBridge(QgsProject.instance().layerTreeRoot(), canvas)     # as QGIS itself has
+    saved_size = iface.window.size()
+    iface.window.show()
+    iface.window.resize(1300, 800)
+    wait_until(lambda: strip.isVisible(), 3)
+
+    def at(day):
+        return QPoint(round(strip.x_of(day)), 70)
+
+    def press(day):
+        QTest.mouseClick(strip, Qt.MouseButton.LeftButton, pos=at(day))
+
+    def drag(start, end, release=True):
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=start)
+        for step in range(1, 5):
+            point = start + (end - start) * step / 4
+            APP.sendEvent(strip, QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(strip.mapToGlobal(point)),
+                                             Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                                             Qt.KeyboardModifier.NoModifier))
+        if release:
+            QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=end)
+
+    def combos():
+        return [combo.currentData() for combo in run.wayback_combos]
+
+    def areas():
+        return [a[1] for a in esri.asked if a[0] == "area"]
+
+    check(strip.isVisible() and sorted(d.key for d in strip.view.dates) == ["2013-10-14", "2019-06-30", "2025-03-20"]
+          and strip.view.picked == ("2013-10-14", "2019-06-30") and strip.view.status == ""
+          and not run.wayback_timeline.isVisibleTo(run),
+          "TIMELINE: the strip over the map shows the dates of the drop-downs and the chosen two "
+          f"({strip.view.picked})")
+    check(strip.geometry().bottom() < canvas.height() and strip.x() >= 0
+          and strip.geometry().right() <= canvas.width(), f"…at the bottom of the map ({strip.geometry()})")
+    check(any("0.3 m · Maxar" in d.tip for d in strip.view.dates), "…each date with its resolution and provider")
+    extent = canvas.extent()
+    press("2025-03-20")
+    check(chosen() == ["2013-10-14", "2025-03-20"] == combos() and strip.view.picked == ("2013-10-14", "2025-03-20"),
+          f"TIMELINE: a click replaces the nearer date, here and in the drop-downs ({chosen()}, {combos()})")
+    press("2025-03-20")
+    check(chosen() == ["2013-10-14", "2025-03-20"], "…a click on a chosen date changes nothing")
+    drag(at("2025-03-20"), at("2019-06-30") + QPoint(9, 0), release=False)
+    check(chosen() == ["2013-10-14", "2025-03-20"] and strip._drag == (1, "2019-06-30"),
+          f"TIMELINE: while a date is dragged nothing is chosen yet ({chosen()}, {strip._drag})")
+    controller.refresh_run(keep_name=True)
+    check(strip._later is not None and strip._drag is not None, "…and what arrives meanwhile waits for the release")
+    QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=at("2019-06-30"))
+    check(chosen() == ["2013-10-14", "2019-06-30"] and strip.view.picked == ("2013-10-14", "2019-06-30"),
+          f"…on release it snaps to the nearest date ({chosen()})")
+    drag(at("2013-10-14"), at("2025-03-20"))
+    check(chosen() == ["2013-10-14", "2019-06-30"], f"…and it can't pass the other date ({chosen()})")
+    strip.setFocus()
+    strip._side = 1
+    QTest.keyClick(strip, Qt.Key.Key_Right)
+    check(chosen() == ["2013-10-14", "2025-03-20"], f"TIMELINE: the right arrow key moves a date later ({chosen()})")
+    strip._side = 0
+    QTest.keyClick(strip, Qt.Key.Key_Left)
+    check(chosen() == ["2013-10-14", "2025-03-20"], "…the left one stops at the first date")
+    check(canvas.extent() == extent, "…and the map under the strip has not moved")
+
+    # the dates over the area are asked for after the last of quick steps
+    controller.wayback._area_dates.clear()
+    before = len(areas())
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Right, Qt.Key.Key_Left):
+        QTest.keyClick(strip, key)
+    check(chosen() == ["2013-10-14", "2025-03-20"] and len(areas()) == before and not run.run_button.isEnabled(),
+          f"TIMELINE: quick steps ask Esri nothing yet, and Run waits ({areas()[before:]})")
+    check(wait_until(lambda: run.run_button.isEnabled(), 5) and sorted(areas()[before:]) == [90, 94],
+          f"…then only for the dates they end on ({areas()[before:]})")
+
+    # compare: the line stays, only the changed image is replaced
+    strip.compare_button.click()
+    check(wait_until(lambda: compare.is_shown and strip.compare_button.text() == "Stop comparing"
+                     and run.wayback_compare.text() == "Stop comparing", 4),
+          "TIMELINE: Compare on the strip splits the map, and both buttons stop it")
+    check(len(compare.steppers) == 2 and [[b.isEnabled() for b in pair] for pair in compare.steppers]
+          == [[False, True], [True, False]], "…the captions have ‹ ›, off where there is no other date")
+    compare.move_line(round(canvas.width() * 0.3))
+    older = compare.pair[0]
+    shot(iface.window, "21-wayback-timeline")
+    compare.steppers[1][0].click()
+    check(chosen() == ["2013-10-14", "2019-06-30"] == combos(),
+          f"SPLIT: ‹ on the newer caption takes the date before ({chosen()})")
+    check(wait_until(lambda: wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 30 Jun 2019"]
+                     and compare.is_shown, 5) and compare.pair[0] == older
+          and [c.text() for c in compare.captions] == ["14 Oct 2013", "30 Jun 2019"],
+          f"…its image is replaced and the older one stays ({wayback_layers()})")
+    check(abs(compare.share - 0.3) < 0.01, f"…and the line stays where it was ({compare.share:.2f})")
+    check(not compare.steppers[0][1].isEnabled() and compare.steppers[1][1].isEnabled(),
+          "…‹ › are on for the dates that are left")
+    compare.steppers[1][1].click()
+    wait_until(lambda: "Esri Wayback · 20 Mar 2025" in wayback_layers() and compare.is_shown, 5)
+    compare.steppers[0][1].click()
+    check(wait_until(lambda: wayback_layers() == ["Esri Wayback · 20 Mar 2025", "Esri Wayback · 30 Jun 2019"]
+                     and compare.is_shown, 5) and abs(compare.share - 0.3) < 0.01,
+          f"…the older image is replaced under the newer one ({wayback_layers()})")
+    press("2013-10-14")
+    wait_until(lambda: "Esri Wayback · 14 Oct 2013" in wayback_layers() and compare.is_shown, 5)
+    strip.compare_button.click()
+    check(wait_until(lambda: not compare.is_open and not wayback_layers(), 4), "…Stop comparing takes both off")
+
+    # hidden, and back
+    strip.hide_button.click()
+    check(not strip.isVisible() and run.wayback_timeline.isVisibleTo(run),
+          "TIMELINE: × hides the strip, and the form offers Show timeline")
+    run.wayback_timeline.click()
+    check(strip.isVisible() and not run.wayback_timeline.isVisibleTo(run), "…which brings it back")
+    content.go(1)
+    check(not strip.isVisible(), "…it is not over the map on another tab")
+    content.open_run()
+    check(strip.isVisible(), "…and is back with the run form")
+    plugin.dock.close()
+    check(not strip.isVisible(), "…it goes with the Mapflow panel")
+    plugin.dock.show()
+    check(wait_until(strip.isVisible, 2), "…and is back with it")
+    iface.window.resize(700, 800)
+    check(wait_until(lambda: canvas.width() < 480, 2) and not strip.isVisible() and run.wayback_combos[0].isEnabled(),
+          f"…a narrow map has no strip ({canvas.width()} px); the drop-downs stay")
+    iface.window.resize(1300, 800)
+    check(wait_until(strip.isVisible, 2), "…a wide one has")
+
+    # one date chosen while the search goes on: the other comes from the default rule, never the same
+    service = controller.wayback
+    hold = []
+    real_later, esri._later = esri._later, lambda done, answer: hold.append((done, answer)) or 10 ** 6 + len(hold)
+    controller.wayback_picks.clear()
+    service._chains.clear()
+    service._captures.clear()
+    service.retry()
+    check(wait_until(lambda: strip.view.status.startswith("Finding"), 3) and strip.isVisible() and not strip.view.dates
+          and strip.view.picked == (),
+          f"TIMELINE: searching with no dates yet, the strip says so ({strip.view.status!r})")
+
+    def answer_next():
+        done, answer = hold.pop(0)
+        done(answer)
+
+    for _ in range(12):
+        if strip.view.dates or not hold:
+            break
+        answer_next()
+        wait_until(lambda: False, 0.05)
+    check(strip.view.status == f"{len(strip.view.dates)} date so far",
+          f"…then the dates so far ({strip.view.status!r}, {[d.key for d in strip.view.dates]})")
+    press("2025-03-20")
+    check(strip.view.picked == ("2025-03-20",) and not run.run_button.isEnabled(),
+          f"…one can be chosen already ({strip.view.picked})")
+    esri._later = real_later
+    while hold:
+        answer_next()
+    check(wait_until(lambda: not service.searching and chosen() == ["2013-10-14", "2025-03-20"], 6),
+          f"…the other comes when the search is over ({chosen()})")
+    wait_until(lambda: run.run_button.isEnabled(), 5)
+    iface.window.resize(saved_size)
+    bridge.deleteLater()
+    QCoreApplication.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)
+    canvas.setLayers([])
 
 
 def check_split_map(iface, plugin):
@@ -6547,7 +6714,7 @@ def check_unload(iface, classFactory, state):
         timers = plugin_timers([fresh.dock, *windows, controller, *fresh.services])
         check(any(t.isActive() for t in timers) and http._pending,
               f"unload: timers run and a request is pending before the unload ({len(timers)} timers)")
-        dock = fresh.dock
+        dock, strip = fresh.dock, controller.timeline
         # a tile layer whose name the plugin watches; the slot is counted at the class, so a connection that
         # outlives the unload shows even though the slot ignores a stopped controller
         from mapflow_next.controller import Controller
@@ -6576,6 +6743,7 @@ def check_unload(iface, classFactory, state):
             QgsProject.instance().removeMapLayer(watched_layer.id())
         check_unloaded("unload", iface, state, {"windows": windows, "dock": dock, "timers": timers, "http": http,
                                                 "late": late})
+        check(wait_until(lambda: all_deleted([strip]), 3), "unload: …and the timeline over the map")
         # reload
         again = classFactory(iface)
         again.initGui()
@@ -8810,6 +8978,12 @@ def main():
                      and run.wayback_compare.text() == "Compare on the map", 4),
           f"…Stop comparing ends the split and takes the previews off ({wayback_layers()})")
 
+    check_wayback_timeline(iface, plugin, esri, chosen, wayback_layers)
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    wait_until(lambda: run.run_button.isEnabled(), 6)
+
     # one date in both: Run is off, and back
     position = run.wayback_combos[1].findData("2013-10-14")
     run.wayback_combos[1].setCurrentIndex(position)
@@ -8853,6 +9027,19 @@ def main():
           "…Run is on without asking the dates over the area again")
     check(any("of that run" in note.text() for note in run.wayback_notes),
           f"…the notes say the dates are those of that run ({[n.text() for n in run.wayback_notes]})")
+    wait_until(lambda: not controller.wayback.searching, 5)
+    strip, image = controller.timeline, controller._wayback_restored[0].wayback
+    check(strip.view.picked == ("2013-10-14", "2019-06-30") and len(strip.view.dates) == 3,
+          f"…the timeline has them chosen, among the dates found ({strip.view.picked})")
+    controller._wayback_restored[0] = type(controller._wayback_restored[0]).from_wayback(
+        dataclasses.replace(image, captured="2012-05-05"), "2012-05-05")
+    controller.refresh_run()
+    check(strip.view.picked == ("2012-05-05", "2019-06-30")
+          and [d.tip for d in strip.view.dates if d.key == "2012-05-05"] == ["5 May 2012 · of that run"],
+          f"…an image of that run that the search does not list has its own dot ({strip.view.picked})")
+    controller.on_wayback_pair("2012-05-05", "2025-03-20")
+    check(chosen() == ["2012-05-05", "2025-03-20"] and 0 in controller._wayback_restored,
+          f"…and it stays when the other date is changed ({chosen()})")
     processings.items[:] = [p for p in processings.items if p.id != "cd-again"]
     controller.wayback.api, controller_module.TILE_URL = saved_esri, saved_tiles
 

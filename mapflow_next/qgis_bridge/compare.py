@@ -5,7 +5,7 @@ rendering of the same view without the newer image, so the older one shows there
 canvas item, not a second canvas: the map tools, the selection and the editing work on both sides."""
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from qgis.core import (QgsExpressionContext, QgsExpressionContextUtils, QgsMapLayer, QgsMapRendererParallelJob,
                        QgsMapSettings, QgsPointXY, QgsProject)
@@ -20,6 +20,8 @@ PREVIEW_MS = 250            # how often an unfinished rendering is shown, as the
 MARGIN, GAP = 10, 14        # of the captions: to the top of the map, and to the line
 CAPTION_STYLE = ("background: rgba(23, 25, 35, 215); color: #ffffff; border: 0; border-radius: 4px; "
                  "padding: 4px 8px; font-size: 12px; font-weight: 600;")
+STEP_GAP = 2                # between a caption and its ‹ ›
+WIDEST_DATE = "30 May 2000"     # a caption with ‹ › keeps one width: its buttons stay under the mouse
 
 
 class _OlderSide(QgsMapCanvasItem):
@@ -97,6 +99,7 @@ class MapCompare(QObject):
     dragged (`ui.split_line.SplitLine`, which this package may not import)."""
 
     closed = pyqtSignal()               # one map again: ✕, a layer of the pair removed, another comparison
+    stepped = pyqtSignal(int, int)      # ‹ › on a caption: the side (0 older, 1 newer) and -1 or 1
 
     def __init__(self, canvas, make_line: Callable, project: Optional[QgsProject] = None, parent=None):
         super().__init__(parent)
@@ -107,6 +110,7 @@ class MapCompare(QObject):
         self.side: Optional[_OlderSide] = None
         self.line: Optional[QWidget] = None
         self.captions: List[QLabel] = []
+        self.steppers: List[Tuple[QToolButton, QToolButton]] = []   # ‹ › of each caption; none for a result
         self.close_button: Optional[QToolButton] = None
         self._job: Optional[QgsMapRendererParallelJob] = None
         self._ending: List[QgsMapRendererParallelJob] = []  # cancelled, and not finished yet
@@ -126,8 +130,9 @@ class MapCompare(QObject):
 
     # ---------- open and close ----------
 
-    def open(self, older: QgsMapLayer, newer: QgsMapLayer, captions: Tuple[str, str]) -> None:
-        """Split the map between two layers, with the line in the middle. Another comparison ends."""
+    def open(self, older: QgsMapLayer, newer: QgsMapLayer, captions: Tuple[str, str], steps: bool = False) -> None:
+        """Split the map between two layers, with the line in the middle. Another comparison ends. `steps`: the
+        captions have ‹ › to choose another date (`stepped`)."""
         self.close()
         self.pair, self.share = (older.id(), newer.id()), 0.5
         self.side = _OlderSide(self.canvas)
@@ -138,6 +143,13 @@ class MapCompare(QObject):
             caption.setTextFormat(Qt.TextFormat.PlainText)
             caption.setStyleSheet(CAPTION_STYLE)
             caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            if steps:
+                caption.ensurePolished()
+                caption.setText(WIDEST_DATE)
+                caption.setMinimumWidth(caption.sizeHint().width())
+                caption.setText(text)
+                caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.steppers.append(self._make_steppers(len(self.captions)))
             caption.adjustSize()
             self.captions.append(caption)
         self.close_button = QToolButton(self.canvas)
@@ -156,6 +168,37 @@ class MapCompare(QObject):
         if self.is_shown:
             self._render()
 
+    def _make_steppers(self, side: int) -> Tuple[QToolButton, QToolButton]:
+        made = []
+        for text, step, name in (("‹", -1, "One date earlier"), ("›", 1, "One date later")):
+            button = QToolButton(self.canvas)
+            button.setText(text)
+            button.setToolTip(name)
+            button.setAccessibleName(f"{name}, {'older' if side == 0 else 'newer'} image")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(f"QToolButton {{ {CAPTION_STYLE} }} QToolButton:disabled {{ color: #718096; }}")
+            button.clicked.connect(guarded(lambda *_, by=step: self.stepped.emit(side, by)))
+            button.adjustSize()
+            made.append(button)
+        return made[0], made[1]
+
+    def set_steps(self, possible: Sequence[Tuple[bool, bool]]) -> None:
+        """Whether each side has an earlier and a later date to go to."""
+        for buttons, sides in zip(self.steppers, possible):
+            for button, on in zip(buttons, sides):
+                button.setEnabled(on)
+
+    def replace(self, older: QgsMapLayer, newer: QgsMapLayer, captions: Tuple[str, str]) -> None:
+        """Other images in the open comparison. The line stays where it is, and the older side keeps its picture
+        until the new one is drawn. The layers before are the caller's to remove, after this."""
+        if not self.is_open:
+            return
+        self.pair = (older.id(), newer.id())
+        for caption, text in zip(self.captions, captions):
+            caption.setText(text)
+            caption.adjustSize()
+        self._place()           # the canvas has the new layers a moment later: `_update_shown` runs then
+
     def close(self) -> None:
         """Back to one map. The layers stay."""
         if not self.is_open:
@@ -171,11 +214,11 @@ class MapCompare(QObject):
         self.canvas.removeEventFilter(self)
         self._cancel_job()
         self.canvas.scene().removeItem(self.side)
-        for widget in (self.line, self.close_button, *self.captions):
+        for widget in (self.line, self.close_button, *self.captions, *(b for pair in self.steppers for b in pair)):
             widget.hide()
             widget.deleteLater()            # not at once: the button that closes it is one of them
         self.side = self.line = self.close_button = None
-        self.captions = []
+        self.captions, self.steppers = [], []
         self.closed.emit()
 
     def stop(self) -> None:
@@ -207,14 +250,30 @@ class MapCompare(QObject):
         self.side.set_line(x)
         self.line.place(x, height)
         self.close_button.move(width - self.close_button.width() - MARGIN, MARGIN)
-        older, newer = self.captions
-        older.move(x - GAP - older.width(), MARGIN)
-        newer.move(x + GAP, MARGIN)
-        # A caption that has no room on its own side goes: it must not name the other image
-        older.setVisible(shown and older.x() >= 0)
-        newer.setVisible(shown and newer.geometry().right() < self.close_button.x())
+        # A caption, with its ‹ ›, that has no room on its own side goes: it must not name the other image
+        older, newer = self._caption_row(0), self._caption_row(1)
+        size = sum(widget.width() for widget in older) + STEP_GAP * (len(older) - 1)
+        self._place_row(older, x - GAP - size, shown and x - GAP - size >= 0)
+        size = sum(widget.width() for widget in newer) + STEP_GAP * (len(newer) - 1)
+        self._place_row(newer, x + GAP, shown and x + GAP + size <= self.close_button.x())
         self.line.setVisible(shown)
         self.close_button.setVisible(shown)
+
+    def _caption_row(self, side: int) -> List[QWidget]:
+        caption = self.captions[side]
+        if not self.steppers:
+            return [caption]
+        earlier, later = self.steppers[side]
+        return [earlier, caption, later]
+
+    @staticmethod
+    def _place_row(row: List[QWidget], x: int, visible: bool) -> None:
+        height = max(widget.height() for widget in row)
+        for widget in row:
+            widget.resize(widget.width(), height)
+            widget.move(x, MARGIN)
+            widget.setVisible(visible)
+            x += widget.width() + STEP_GAP
 
     @guarded
     def _update_shown(self) -> None:

@@ -3910,3 +3910,87 @@ def test_wayback_found_images_without_any_date_is_an_error_not_none():
     assert wayback.images == [] and not wayback.searching and wayback.error == NO_DATES
     wayback.retry()
     assert wayback.error == "" and api.pending("capture")
+
+
+# ---------- the timeline of Esri Wayback's dates (spec/002_G § Change detection) ----------
+
+TIMELINE_DAYS = ["2025-03-20", "2013-10-14", "2019-06-30", "2019-07-04"]
+
+
+def test_timeline_scale_is_whole_years_and_goes_both_ways():
+    from datetime import date
+    from mapflow_next.core.timeline import day_number, scale_of
+    scale = scale_of(TIMELINE_DAYS)
+    assert (scale.first_year, scale.end_year) == (2013, 2026)
+    assert scale.share(date(2013, 1, 1).toordinal()) == 0 and scale.share(date(2026, 1, 1).toordinal()) == 1
+    for day in TIMELINE_DAYS:
+        assert round(scale.number_at(scale.share(day_number(day)))) == day_number(day)
+    assert scale.share(0) == 0 and scale.number_at(2) == date(2026, 1, 1).toordinal()     # off the ends: the end
+    one = scale_of(["2020-02-29"])                                  # one date, or one year, still has a scale
+    assert (one.first_year, one.end_year) == (2020, 2021)
+    empty = scale_of([""], today=date(2026, 12, 30))                # an image of Run again without a date
+    assert (empty.first_year, empty.end_year) == (2014, 2027)
+
+
+@pytest.mark.parametrize("width, step", [(900, 1), (400, 2), (160, 5), (20, 20)])
+def test_timeline_year_labels_have_room(width, step):
+    from mapflow_next.core.timeline import MAX_YEARS, scale_of
+    years = scale_of(["2013-01-01", "2026-01-01"]).years(width, 40)
+    assert [year for year, _ in years] == list(range(2013, 2027, step)) and len(years) <= MAX_YEARS
+    xs = [share * width for _, share in years]
+    assert all(b - a >= 39 for a, b in zip(xs, xs[1:]))
+
+
+def test_timeline_year_labels_are_not_more_than_the_most():
+    from mapflow_next.core.timeline import MAX_YEARS, scale_of
+    assert len(scale_of(["1999-01-01", "2026-01-01"]).years(5000, 10)) <= MAX_YEARS
+
+
+def test_timeline_labels_of_the_chosen_dates_always_fit():
+    from mapflow_next.core.timeline import fit_labels
+    crowded = [(100, 60, False), (102, 60, True), (104, 60, False), (106, 60, True), (300, 60, False)]
+    placed = fit_labels(crowded, 400)
+    assert {1, 3} <= set(placed) and placed[1][0] != placed[3][0]       # one above the line, one below
+    assert 4 in placed and 0 not in placed and 2 not in placed          # no room: left out
+    edges = fit_labels([(0, 60, True), (400, 60, True)], 400)
+    assert edges[0][1] == 0 and edges[1][1] == 340                      # kept inside the scale
+
+
+def test_timeline_click_replaces_the_nearer_date_and_never_clears_one():
+    from mapflow_next.core.timeline import after_click
+    pair = ("2013-10-14", "2025-03-20")
+    assert after_click(pair, "2015-01-01") == ("2015-01-01", "2025-03-20")
+    assert after_click(pair, "2024-01-01") == ("2013-10-14", "2024-01-01")
+    assert after_click(pair, "2010-01-01") == ("2010-01-01", "2025-03-20")
+    assert after_click(pair, "2026-01-01") == ("2013-10-14", "2026-01-01")
+    assert after_click(("2020-01-01", "2020-01-05"), "2020-01-03") == ("2020-01-01", "2020-01-03")   # a tie
+    assert after_click(pair, pair[0]) is None and after_click(pair, pair[1]) is None
+    assert after_click((), "2019-06-30") == ("2019-06-30",) and after_click(("2019-06-30",), "2019-06-30") is None
+    assert after_click(("2019-06-30",), "2013-10-14") == ("2013-10-14", "2019-06-30")
+
+
+def test_timeline_dragged_date_snaps_and_never_reaches_the_other():
+    from mapflow_next.core.timeline import NEWER, OLDER, day_number, nearest
+    assert nearest(TIMELINE_DAYS, day_number("2019-07-03"), OLDER, "2025-03-20") == "2019-07-04"
+    assert nearest(TIMELINE_DAYS, day_number("2026-01-01"), OLDER, "2025-03-20") == "2019-07-04"
+    assert nearest(TIMELINE_DAYS, day_number("2010-01-01"), NEWER, "2013-10-14") == "2019-06-30"
+    assert nearest(["2013-10-14"], 0, NEWER, "2013-10-14") is None
+
+
+def test_timeline_steps_one_date_and_stop_at_the_other():
+    from mapflow_next.core.timeline import NEWER, OLDER, neighbour
+    assert neighbour(TIMELINE_DAYS, "2013-10-14", 1, OLDER, "2025-03-20") == "2019-06-30"
+    assert neighbour(TIMELINE_DAYS, "2013-10-14", -1, OLDER, "2025-03-20") is None
+    assert neighbour(TIMELINE_DAYS, "2019-07-04", 1, OLDER, "2025-03-20") is None
+    assert neighbour(TIMELINE_DAYS, "2025-03-20", -1, NEWER, "2019-06-30") == "2019-07-04"
+    assert neighbour(TIMELINE_DAYS, "2019-07-04", -1, NEWER, "2019-06-30") is None
+
+
+def test_timeline_fills_the_other_date_with_the_default_but_never_the_same():
+    from mapflow_next.core.timeline import NEWER, OLDER, partner
+    from mapflow_next.core.wayback import WaybackImage
+    images = [WaybackImage(i, day, 0.3, "Maxar", 17, day < "2014") for i, day in enumerate(TIMELINE_DAYS)]
+    assert partner(images, "2013-10-14", NEWER).captured == "2025-03-20"
+    assert partner(images, "2025-03-20", NEWER).captured == "2019-06-30"        # the oldest in full detail
+    assert partner(images, "2019-06-30", OLDER).captured == "2025-03-20"
+    assert partner(images[:1], "2025-03-20", OLDER) is None

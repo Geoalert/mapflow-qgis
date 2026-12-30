@@ -1,6 +1,7 @@
 ## 4.2.0
     - Esri Wayback: any model on tile imagery can run on a dated image of Esri's World Imagery archive, free. Choose Esri Wayback with the imagery, then a capture date under it: the dates are those of your area, and the newest image in full detail is chosen first. The date of the image over your area goes with the run; with several dates over it, the features have none and the form says so
     - Change detection runs on two dates of Esri Wayback: the form finds the images of your area and chooses the newest and the oldest in full detail; choose other dates under Image 1 and Image 2. The older one goes first, both on one zoom. Compare on the map splits the map between the two dates
+    - Change detection: the capture dates of your area are also a timeline over the bottom of the map. Click a date, drag a chosen one, or step with the arrow keys; while the two dates are compared, ‹ and › beside each date go to the date before or after, and the dividing line stays where you left it
     - Change detection results split the map between their two images, each named by its date; drag the line to compare
     - Mapflow's lab models, the change detection ones among them, are in the run form's list of models (named "… · lab") and are cards in the gallery's Custom models section, with a Lab chip; Run adds one to the project, as for any model the project doesn't list
     - The processing card names an Esri Wayback image by its date: "14 Oct 2013 · Esri Wayback, zoom 19". Run again brings back the dates of that run

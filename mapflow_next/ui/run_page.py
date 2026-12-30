@@ -95,6 +95,7 @@ class WaybackView:
     warning: str = ""                 # one image: parts of the area far apart
     slots: List[WaybackSlot] = field(default_factory=list)
     compare: Optional[bool] = None    # change detection: whether the map is split now; None: no button yet
+    show_timeline: bool = False       # change detection: the timeline over the map was hidden, and can be back
 
 
 @dataclass
@@ -128,6 +129,7 @@ class RunPage(QWidget):
     waybackRetry = pyqtSignal()                # Try again: the search
     waybackAreaRetry = pyqtSignal()            # Retry: the dates over the area
     waybackCompare = pyqtSignal()              # Compare on the map, or stop comparing
+    waybackTimeline = pyqtSignal()             # Show timeline: the strip over the map
 
     def __init__(self, links: Links, parent=None):
         super().__init__(parent)
@@ -344,6 +346,10 @@ class RunPage(QWidget):
         self.wayback_compare.setToolTip("Split the map between the two images: the older one on the left")
         self.wayback_compare.clicked.connect(guarded(lambda *_: self.waybackCompare.emit()))
         layout.addWidget(self.wayback_compare)
+        self.wayback_timeline = button("Show timeline", "outline", "calendar", size="sm")
+        self.wayback_timeline.setToolTip("Choose the two dates on a timeline over the map")
+        self.wayback_timeline.clicked.connect(guarded(lambda *_: self.waybackTimeline.emit()))
+        layout.addWidget(self.wayback_timeline)
         self.wayback_panel = panel
         self.wayback_slot_titles: List[QLabel] = []
         self.wayback_combos: List[Combo] = []
@@ -597,6 +603,7 @@ class RunPage(QWidget):
         self.wayback_warning.set("info", html.escape(view.warning))
         self.wayback_compare.setVisible(view.compare is not None)
         self.wayback_compare.setText("Stop comparing" if view.compare else "Compare on the map")
+        self.wayback_timeline.setVisible(view.show_timeline)
         if len(view.slots) != len(self.wayback_combos):
             self._build_wayback_slots(len(view.slots))
         for index, slot in enumerate(view.slots):

@@ -149,8 +149,14 @@ offers Retry. When the area has several dates, the form lists them.
   difference in detail would come out as changes. Backend `origin/master` does not check this (24 Dec 2026).
 - **Comparing the images** (decision of 29 Dec 2026): "Compare on the map" adds both images as previews of the
   plugin's group, the newer one above, and splits the map between them as it does for the results of change
-  detection: the older image on the left, the newer on the right, each named by its date. Pressed again, or with
-  another date chosen, the split ends and its previews go; with another date it opens again on the new pair.
+  detection: the older image on the left, the newer on the right, each named by its date. Pressed again, the split
+  ends and its previews go. With another date chosen, only the image that changed is replaced.
+- **The timeline.** The dates of the area are also shown as a strip over the bottom of the map: a dot per capture
+  date, placed by time, dashed for "less detail". A click replaces the nearer of the two chosen dates; a chosen date
+  can be dragged or moved one date at a time, never past the other. The strip and the drop-downs always show the same
+  pair. The strip opens with the area and can be hidden. It is not shown on a map narrower than 480 px, when there
+  are fewer than two images, or when the area is in several places. While the images are compared, a new date changes
+  the split map and keeps the line in place.
 - At fewer than two images, Run stays disabled and the form says so.
 
 ## The processing card
