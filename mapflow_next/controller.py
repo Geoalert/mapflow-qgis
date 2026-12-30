@@ -24,7 +24,7 @@ from .core.guard import guarded
 from .core.tile_layers import TileOffer, match_offer, nearest_zoom
 from .core.models import (BEFORE_AFTER_HINT, HOME, BillingType, CatalogImage, CostDetails, Processing,
                           SourceInfo, StorageLimits, UserStatus, compares_before_after, is_linked,
-                          offered_models)
+                          offered_models, own_card_models)
 from .core.scenarios import Catalogue, recommended_zoom, resolve, scenario_for_model
 from .core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, find as find_sort
 from .core.wayback import (TILE_URL, AreaDate, WaybackImage, day_text, default_pair, default_single, far_parts,
@@ -180,6 +180,7 @@ class Controller(QObject):
         c, s, p = self.content, self.session, self.processings
         s.stateChanged.connect(self.on_state)
         s.statusChanged.connect(self.on_status)
+        s.labModelsChanged.connect(self.on_lab_models)
         s.projectsChanged.connect(guarded(lambda *_: c.set_project(s.project)))
         s.projectChanged.connect(self.on_project)
         s.error.connect(self.on_session_error)
@@ -786,15 +787,24 @@ class Controller(QObject):
         """The models the run form offers: the project's, then every other model of /user/status (any kind) that
         the project doesn't list, as Mapflow Web does. Custom models are connected to the account, not to one
         project."""
-        return offered_models(project.models if project else [], self.session.status)
+        return offered_models(project.models if project else [], self.session.status, self.session.lab_models)
 
     def _model(self, project, model_id: str):
         return next((m for m in self._models(project) if m.id == model_id), None)
 
-    def _account_models_changed(self, status: UserStatus) -> None:
-        """The custom models of the account are cards in the gallery's "Custom models" section."""
-        if self.catalogue.set_account_models(status.custom_models) and self.gallery is not None:
+    def _account_models_changed(self, status: Optional[UserStatus]) -> None:
+        """The custom models of the account and the lab models are cards in the gallery's "Custom models"
+        section."""
+        if self.catalogue.set_account_models(own_card_models(status, self.session.lab_models)) \
+                and self.gallery is not None:
             self.gallery.reload()
+
+    @guarded
+    def on_lab_models(self, _models: list) -> None:
+        """GET /models/lab answered (or a sign-out emptied it): their cards, and the run form's list of models."""
+        self._account_models_changed(self.session.status)
+        if self.session.project is not None:
+            self.refresh_run()
 
     @guarded
     def apply_scenario(self, scenario_id: str) -> None:

@@ -2908,6 +2908,68 @@ def test_the_catalogue_puts_the_account_models_first_in_custom_and_takes_them_aw
     assert catalogue.get("model:wd-custom-solar") is None
 
 
+# ---------- lab models (GET /models/lab; spec/002_api.md § The account's models) ----------
+
+def _lab_item(model, on_account=False):
+    return {"workflowDef": model, "activeOnAccount": on_account, "activeProjectIds": []}
+
+
+def test_lab_models_come_from_their_catalog_marked_lab():
+    from mapflow_next.core.models import lab_models
+    from .fixtures import LAB_POOLS, TWO_SOURCES
+    change = dict(TWO_SOURCES, id="wd-lab-cd", name="Buildings change detection", kind=None)
+    models = lab_models([_lab_item(LAB_POOLS), _lab_item(change, True), {"workflowDef": None}, "x",
+                         {"workflowDef": {"name": "no id"}}])
+    assert [(m.id, m.kind, m.is_lab, m.own_card) for m in models] == [
+        ("wd-lab-pools", "lab", True, True), ("wd-lab-cd", "lab", True, True)]
+    assert models[1].source_count == 2
+    assert lab_models(None) == [] and lab_models({"items": []}) == [] and lab_models([]) == []
+
+
+def test_the_run_form_offers_the_lab_models_nobody_lists_after_the_others():
+    from mapflow_next.core.models import is_linked, lab_models, offered_models
+    from .fixtures import CUSTOM_SOLAR, LAB_POOLS
+    cd = dict(BUILDINGS, id="wd-lab-cd", name="Buildings change detection", kind="lab",
+              sources=[{"index": 0, "label": "image1"}, {"index": 1, "label": "image2"}])
+    lab = lab_models([_lab_item(LAB_POOLS, True), _lab_item(cd)])
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS]))
+    project = [Model.from_api(BUILDINGS), Model.from_api(dict(cd, kind=""))]       # the project links the CD
+    offered = offered_models(project, status, lab)
+    assert [m.id for m in offered] == ["wd-buildings", "wd-lab-cd", "wd-custom-solar", "wd-forest", "wd-roads",
+                                       "wd-lab-pools"]
+    assert offered[1].is_lab                     # a project's model is marked as the lab list says
+    alone = offered_models([Model.from_api(BUILDINGS)], status, lab)
+    assert [m.id for m in alone][-2:] == ["wd-lab-pools", "wd-lab-cd"] and not is_linked(alone[-1], project[:1])
+    assert offered_models(project[:1], None, lab)[-2:] == lab
+
+
+def test_lab_models_are_cards_after_the_custom_ones_and_no_scenario_takes_them(catalogue):
+    from mapflow_next.core.models import lab_models, own_card_models
+    from mapflow_next.core.scenarios import account_scenario
+    from .fixtures import CUSTOM_SOLAR, LAB_POOLS
+    cd = dict(BUILDINGS, id="wd-lab-cd", name="Buildings change detection", displayName="Buildings change detection",
+              description="", sources=[{"index": 0, "label": "image1"}, {"index": 1, "label": "image2"}])
+    lab = lab_models([_lab_item(LAB_POOLS), _lab_item(cd)])
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS]))
+    assert [m.id for m in own_card_models(status, lab)] == ["wd-custom-solar", "wd-lab-pools", "wd-lab-cd"]
+    assert [m.id for m in own_card_models(None, lab)] == ["wd-lab-pools", "wd-lab-cd"]
+    card = account_scenario(lab[1])
+    assert card.lab and card.account and card.categories == ["custom"] and card.images == "2 images"
+    assert card.short == "A new Mapflow model, still in the lab." and "lab" in card.long
+    assert not account_scenario(Model.from_api(CUSTOM_SOLAR)).lab
+    # "Buildings change detection" never stands in for Mapflow's Buildings
+    assert resolve(catalogue.get("buildings"), [lab[1]]).model is None
+    assert resolve(catalogue.get("buildings"), [lab[1], Model.from_api(BUILDINGS)]).model.id == "wd-buildings"
+    catalogue.set_account_models(own_card_models(status, lab))
+    try:
+        custom = [s.id for s in catalogue.in_category("custom")]
+        assert custom[:3] == ["model:wd-custom-solar", "model:wd-lab-pools", "model:wd-lab-cd"]
+        assert resolve(catalogue.get("model:wd-lab-cd"), [lab[1]]).model is lab[1]
+        assert scenario_for_model(catalogue, lab[1], []).id == "model:wd-lab-cd"
+    finally:
+        catalogue.set_account_models([])
+
+
 def test_the_default_project_is_called_home():
     """As in Mapflow Web: the default project is Home, for processings in no project; the others keep their name."""
     me = "me@example.com"

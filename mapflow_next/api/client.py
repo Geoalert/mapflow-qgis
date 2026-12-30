@@ -10,8 +10,9 @@ from urllib.parse import quote, urlencode
 
 from ..config import (IMAGE_DOWNLOAD_TIMEOUT_S, PROCESSINGS_PAGE_SIZE, PROJECTS_PAGE_SIZE, RESULT_TIMEOUT_S,
                       SEARCH_PAGE_SIZE)
-from ..core.models import (CatalogImage, CostDetails, ImageDownload, Mosaic, MosaicImage, PlannedProcessing,
-                           Processing, Project, StorageLimits, UserStatus, aois_geojson, planned_processings)
+from ..core.models import (CatalogImage, CostDetails, ImageDownload, Model, Mosaic, MosaicImage, PlannedProcessing,
+                           Processing, Project, StorageLimits, UserStatus, aois_geojson, lab_models,
+                           planned_processings)
 from ..core.sorting import MOSAIC_SORTS, PROCESSING_SORTS, PROJECT_SORTS, SortOrder
 from .http import Http
 
@@ -33,6 +34,10 @@ class MapflowApi:
 
     def user_status(self, on_done: Callable[[UserStatus], None], on_error: OnError = None) -> None:
         self.http.get("user/status", on_success=lambda d: on_done(UserStatus.from_api(d or {})), on_error=on_error)
+
+    def lab_models(self, on_done: Callable[[List[Model]], None], on_error: OnError = None) -> None:
+        """GET /models/lab: every active lab model (white-maps-backend docs/lab-configs.md § Catalog)."""
+        self.http.get("models/lab", on_success=lambda d: on_done(lab_models(d)), on_error=on_error)
 
     # ---------- projects ----------
 

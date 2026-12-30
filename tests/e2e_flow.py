@@ -3427,8 +3427,9 @@ def check_sort_projects(iface, plugin, state):
 
 def check_custom_models(iface, controller, state):
     """The account's custom models (`kind: custom` in /user/status) are cards first in the gallery's "Custom models"
-    section, newest first, ready to use: choosing one sets that model, even when the project doesn't list it. Lab
-    and Mapflow's models are not among them. Everything the function changes is restored."""
+    section, newest first, ready to use: choosing one sets that model, even when the project doesn't list it. The
+    lab models follow them, those of /user/status and those of GET /models/lab; Mapflow's models are not among
+    them. Everything the function changes is restored."""
     session = controller.session
     extra = [fixtures.CUSTOM_SOLAR, fixtures.LAB_POOLS, fixtures.CUSTOM_ROOFS]
     status = dict(fixtures.STATUS, models=fixtures.STATUS["models"] + extra)
@@ -3443,9 +3444,8 @@ def check_custom_models(iface, controller, state):
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is not None, 5),
               "CUSTOM: the account's custom models become scenarios")
         custom = [s.id for s in controller.catalogue.in_category("custom")]
-        check(custom[:2] == ["model:wd-custom-roofs", "model:wd-custom-solar"]
-              and "model:wd-lab-pools" not in custom,
-              f"CUSTOM: first in Custom models, newest first, no Lab ({custom})")
+        check(custom[:3] == ["model:wd-custom-roofs", "model:wd-custom-solar", "model:wd-lab-pools"],
+              f"CUSTOM: first in Custom models, newest first, then the Lab one ({custom})")
         controller.open_gallery()
         gallery = controller.gallery
         gallery.show_category("custom")
@@ -3499,6 +3499,36 @@ def check_custom_models(iface, controller, state):
         check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools",
                          3),
               "CUSTOM: …a click on it sets the model")
+
+        # A lab model neither /user/status nor the project lists comes from GET /models/lab (spec/002_api.md)
+        roofs = dict(fixtures.LAB_POOLS, id="wd-lab-roofs", name="Roof materials", displayName="🏠 Roof materials",
+                     description="")
+        state.lab_models = [{"workflowDef": roofs, "activeOnAccount": False, "activeProjectIds": []}]
+        session.load_lab_models()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-lab-roofs") is not None, 5)
+              and any(r[1] == "/models/lab" for r in state.requests),
+              "LAB: a model of GET /models/lab becomes a card")
+        custom = [s.id for s in controller.catalogue.in_category("custom")]
+        check(custom.index("model:wd-lab-roofs") > custom.index("model:wd-custom-solar"),
+              f"LAB: …after the account's custom models ({custom})")
+        controller.content.open_run()
+        ids = [run._model_ids[i] for i in range(run.model_combo.count())]
+        items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
+        check("wd-lab-roofs" in ids and "Roof materials · lab" in items,
+              f"LAB: the run form offers it, named as a lab model ({items})")
+        controller.open_gallery()
+        gallery.show_category("custom")
+        gallery.open_scenario("model:wd-lab-roofs")
+        check(gallery.chips.text().startswith("Lab") and gallery.primary.text() == "Use this scenario"
+              and gallery.detail_long.text().startswith("A new Mapflow model"),
+              f"LAB: its card says Lab, not Your model, and is ready to use ({gallery.chips.text()!r})")
+        gallery.primary.click()
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-roofs",
+                         3), "LAB: Use sets that model")
+        state.lab_models = []
+        session.load_lab_models()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-lab-roofs") is None, 5),
+              "LAB: a model gone from GET /models/lab leaves the gallery")
         state.status = None
         refresh()
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),
@@ -3508,7 +3538,10 @@ def check_custom_models(iface, controller, state):
     finally:
         state.status = None
         refresh()
-        wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5)
+        if session.lab_models:
+            state.lab_models = []
+            session.load_lab_models()
+        wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None and not session.lab_models, 5)
         if controller.gallery is not None:
             controller.gallery.close()
         controller.custom_setup()

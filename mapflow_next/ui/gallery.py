@@ -136,7 +136,8 @@ class ScenarioCard(FocusRing, QAbstractButton):
         if self.scenario.custom:
             chips.append(("On request", "warn"))
         elif self.scenario.account:
-            chips = [("Your model", "plain")]          # the title is the model's name: no need to say it twice
+            # The title is the model's name: no need to say it twice
+            chips = [("Lab" if self.scenario.lab else "Your model", "plain")]
         if self.scenario.images:
             chips.append((self.scenario.images, "count"))   # on the picture: the meta line has no room left
         for text, kind in chips:
@@ -498,7 +499,7 @@ class GalleryDialog(QDialog):
         if scenario.custom:
             chips.append("On request")
         if scenario.account:
-            chips = ["Your model", "Connected to your account"]
+            chips = ["Lab", "New Mapflow model"] if scenario.lab else ["Your model", "Connected to your account"]
         self.chips.setText("   ·   ".join(chips))
         self.image_caption.setVisible(not scenario.account)        # no example picture: a placeholder
         self.detail_title.setText(scenario.title)

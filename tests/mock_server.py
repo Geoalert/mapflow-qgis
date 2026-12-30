@@ -74,6 +74,7 @@ class State:
         self.shared_projects = {}          # project id → a shareProject dict that replaces the fixture's
         self.no_mosaics = False            # an account without collections
         self.status = None                 # GET /user/status answers this, not fixtures.STATUS (a changed balance)
+        self.lab_models = []               # GET /models/lab: its items ({workflowDef, activeOnAccount, …})
         self.many_mosaics = 0              # this many more collections, listed after the fixtures' (for paging)
         self.uploads = []                  # (what, mosaic, detail) for each upload request
         self.list_uploads = False          # a one-file upload is listed afterwards as a collection with one image
@@ -330,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, fixtures.PROJECT)
         if method == "GET" and path == "/user/status":
             return self._send(200, self.state.status or fixtures.STATUS)
+        if method == "GET" and path == "/models/lab":
+            return self._send(200, self.state.lab_models)
         if method == "POST" and path == "/projects":
             name = (body or {}).get("name", "").strip()
             if not name:

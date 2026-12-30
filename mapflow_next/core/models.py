@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .tile_layers import host_of
 from .wayback import ESRI_WAYBACK, FALLBACK_ZOOM, model_zoom
@@ -198,6 +198,17 @@ class Model:
         return self.kind == "custom"
 
     @property
+    def is_lab(self) -> bool:
+        """A new Mapflow model, still in the lab (`kind: lab`): any user may run it, but Mapflow lists it only where
+        it was turned on (white-maps-backend docs/lab-configs.md)."""
+        return self.kind == "lab"
+
+    @property
+    def own_card(self) -> bool:
+        """It has a card of its own in the gallery, and Mapflow's scenarios never take it by keyword."""
+        return self.is_custom or self.is_lab
+
+    @property
     def options(self) -> List[Block]:
         return [b for b in self.blocks if b.optional]
 
@@ -366,20 +377,49 @@ class UserStatus:
         return self.min_areas.get((provider or "").lower(), 0.0)
 
 
-def offered_models(project_models: List["Model"], status: Optional["UserStatus"]) -> List["Model"]:
+def offered_models(project_models: List["Model"], status: Optional["UserStatus"],
+                   lab: Sequence["Model"] = ()) -> List["Model"]:
     """The models the run form offers: the project's, then every other model of /user/status (any kind) that the
-    project doesn't list, as Mapflow Web does. A custom model the project lists too keeps the project's prices and
-    options, and is named as the account's."""
-    custom = {m.id: m for m in (status.custom_models if status else [])}
-    models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
-              if m.id in custom else m for m in project_models]
+    project doesn't list, as Mapflow Web does, then the lab models of `GET /models/lab` that neither lists. A custom
+    or lab model the project lists too keeps the project's prices and options, and is named and marked as the
+    account's."""
+    own = {m.id: m for m in (status.custom_models if status else [])}
+    for m in lab:
+        own.setdefault(m.id, m)
+    models = [replace(m, kind=own[m.id].kind, display_name=own[m.id].display_name or m.display_name)
+              if m.id in own else m for m in project_models]
     known = {m.id for m in models}
-    # The custom ones first (newest first), then the others in the order /user/status lists them
-    for m in list(custom.values()) + [m for m in (status.models if status else []) if not m.is_custom]:
+    # The custom ones first (newest first), then the others in the order /user/status lists them, then the lab
+    custom = list(status.custom_models if status else [])
+    others = [m for m in (status.models if status else []) if not m.is_custom]
+    for m in custom + others + list(lab):
         if m.id not in known:
             known.add(m.id)
             models.append(m)
     return models
+
+
+def lab_models(data: Any) -> List["Model"]:
+    """`GET /models/lab`: every active lab model, by display name. Each item holds the model as /user/status does
+    (`workflowDef`), and where the caller turned it on, which the plugin doesn't need."""
+    found = []
+    for item in data if isinstance(data, list) else []:
+        model = item.get("workflowDef") if isinstance(item, dict) else None
+        if isinstance(model, dict) and model.get("id"):
+            found.append(replace(Model.from_api(model), kind="lab"))
+    return found
+
+
+def own_card_models(status: Optional["UserStatus"], lab: Sequence["Model"]) -> List["Model"]:
+    """The models with a card of their own in "Custom models": the account's custom ones (newest first), then the
+    lab models, those /user/status lists and those of /models/lab, once each."""
+    found = list(status.custom_models if status else [])
+    known = {m.id for m in found}
+    for m in [m for m in (status.models if status else []) if m.is_lab] + list(lab):
+        if m.id not in known:
+            known.add(m.id)
+            found.append(m)
+    return found
 
 
 def is_linked(model: "Model", project_models: List["Model"]) -> bool:

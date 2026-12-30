@@ -41,7 +41,8 @@ class Scenario:
     icon: Optional[str] = None
     custom: bool = False                # a model Mapflow trains on request: the card asks for access
     apply: Dict = field(default_factory=dict)
-    account: bool = False               # one of the account's own models (a custom model in /user/status)
+    account: bool = False               # a card of one model: the account's custom one, or a lab model
+    lab: bool = False                   # …a lab model (GET /models/lab): Mapflow's, new, not made for the account
     images: str = ""                    # "2 images" when the model needs several images (its card's meta line)
 
     @classmethod
@@ -110,9 +111,11 @@ def model_title(model: Model) -> str:
 
 
 def account_scenario(model: Model) -> Scenario:
-    """A card for one of the account's custom models, in the "Custom models" section. Choosing it sets that
-    exact model (by id) and its recommended zoom; the options are the model's defaults."""
+    """A card for one of the account's custom models, or for a lab model, in the "Custom models" section, as
+    Mapflow Web's catalog shows them. Choosing it sets that exact model (by id) and its recommended zoom; the
+    options are the model's defaults."""
     title = model_title(model)
+    lab = model.is_lab
     zoom = model.recommended_zoom
     price = f"{model.base_price:g} cr/km²" if model.base_price else ""
     best = f"Imagery at zoom {zoom}." if zoom else "The imagery the model was trained on."
@@ -121,15 +124,18 @@ def account_scenario(model: Model) -> Scenario:
         best = f"{model.sources_summary()}, of the same area. {best}"
     return Scenario(
         id=f"{ACCOUNT_PREFIX}{model.id}", title=title, categories=[CUSTOM_CATEGORY], model_label=title,
-        short=model.description or "A model made for your account.", long=model.description or
-        "A model made for your account and connected to it in Mapflow.",
+        short=model.description or ("A new Mapflow model, still in the lab." if lab else
+                                    "A model made for your account."),
+        long=model.description or ("A new Mapflow model, still in the lab: any account may run it, and it may still "
+                                   "change." if lab else "A model made for your account and connected to it in "
+                                   "Mapflow."),
         output="The layers of this model, styled in the Mapflow group.",
         best=best,
         price_short=f"{price} + imagery" if price else "Price in the run form",
         best_short=f"zoom {zoom}" if zoom else "",
         cost_main=f"{model.base_price:g} credits per km² + imagery" if model.base_price else "Shown in the run form",
         cost_note="The run form shows the exact cost of your area before you start.",
-        icon="layers", apply={"model_id": model.id, **({"zoom": zoom} if zoom else {})}, account=True,
+        icon="layers", apply={"model_id": model.id, **({"zoom": zoom} if zoom else {})}, account=True, lab=lab,
         # The card's meta line is short: "2 images" there, the labels in the detail ("Works best with")
         images=f"{model.source_count} images" if model.source_count > 1 else "")
 
@@ -142,8 +148,8 @@ class Catalogue:
         self._by_id = {s.id: s for s in scenarios}
 
     def set_account_models(self, models: List[Model]) -> bool:
-        """The account's custom models, as cards first in the "Custom models" section (newest first, in the order
-        given). The cards of models no longer connected go. True when the cards changed."""
+        """The account's custom models and the lab models, as cards first in the "Custom models" section, in the
+        order given (core.models.own_card_models). The cards of models gone go. True when the cards changed."""
         fresh = [account_scenario(m) for m in models if m.id]
         held = [s for s in self.scenarios if s.account]
         if [(s.id, s.title, s.short, s.price_short, s.best_short, s.images) for s in held] == \
@@ -193,8 +199,9 @@ def resolve(scenario: Scenario, models: List[Model]) -> Resolution:
         model = next((m for m in models if m.id == scenario.model_id), None)
     else:
         # Mapflow's scenarios match Mapflow's models by keyword: an account's custom model named "Forest" must not
-        # take the place of "Forest and trees" (it has its own card, matched by id above)
-        model = match_model([m for m in models if not m.is_custom], rule) if rule else None
+        # take the place of "Forest and trees", nor "Buildings change detection" of "Buildings" (a custom or lab
+        # model has its own card, matched by id above)
+        model = match_model([m for m in models if not m.own_card], rule) if rule else None
     wanted = [normalize(k) for k in scenario.apply.get("options", [])]
     chosen, matched = [], set()
     if model:
@@ -217,7 +224,7 @@ def scenario_for_model(catalogue: Catalogue, model: Model, options: List[str]) -
                 return scenario                 # the model's own card
             continue
         rule = scenario.apply.get("model")
-        if not rule or model.is_custom or match_model([model], rule) is None:
+        if not rule or model.own_card or match_model([model], rule) is None:
             continue
         res = resolve(scenario, [model])
         score = 10 - abs(len(set(res.options) ^ set(options)))

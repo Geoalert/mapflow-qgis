@@ -425,8 +425,9 @@ class RunPage(QWidget):
             self.model_combo.addItem("Choose a model…")
             self._model_ids.append("")
         for model in models:
-            # A custom model by the name its gallery card has (its display name may be the newer one)
-            self.model_combo.addItem(f"{model_title(model)} · custom" if model.is_custom else model.name)
+            # A custom or lab model by the name its gallery card has (its display name may be the newer one)
+            self.model_combo.addItem(f"{model_title(model)} · custom" if model.is_custom else
+                                     f"{model_title(model)} · lab" if model.is_lab else model.name)
             self._model_ids.append(model.id)
         self.model_combo.setCurrentIndex(self._model_ids.index(selected) if selected in self._model_ids else 0)
         del blocker
