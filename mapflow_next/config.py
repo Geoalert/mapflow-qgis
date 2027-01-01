@@ -15,6 +15,10 @@ FILES, TILES = "file", "tiles"        # how results arrive: GeoPackage files or 
 PROCESSING_PROPERTY = "mapflow_next/processing_id"
 # Set on an imagery preview layer: which source it shows ("mosaic:<id>", "provider:<name>", "catalog:<id>")
 PREVIEW_PROPERTY = "mapflow_next/preview"
+# Set on the two images of a change detection result: which side of the split map each is (OLDER or NEWER), and
+# what the map calls it. On the layers, so the split can be opened again, also in a project saved with them.
+COMPARE_PROPERTY, CAPTION_PROPERTY = "mapflow_next/compare", "mapflow_next/compare_caption"
+OLDER, NEWER = "older", "newer"
 
 # The default domain of every Mapflow address, and the one the QGIS variable `mapflow_ru` switches to. These are the
 # only places in the plugin code with an address of either: every link comes from `Config.links`.
@@ -52,6 +56,19 @@ PROJECTS_PAGE_SIZE = 50
 SEARCH_PAGE_SIZE = 50
 MOSAICS_PAGE_SIZE = 50              # My imagery collections listed at a time ("Show more" for the next)
 MIN_BILLED_AREA_KM2 = 1.0         # areas under 1 km² are billed as 1 km²
+
+# Esri Wayback (spec/002_G § Finding the images of an area): Esri's hosts stall more often than they fail. A stalled
+# connection is given up early and tried again; Esri down gives its error in under a minute.
+WAYBACK_RELAY_PATH = "/api/wayback-metadata"   # Mapflow Web's relay to Esri's metadata service
+WAYBACK_RELEASES_TIMEOUT_S = 15    # the release list answers in ~2 s, and sometimes hangs for a minute
+WAYBACK_RELEASES_ATTEMPTS = 3
+WAYBACK_TILEMAP_TIMEOUT_S = 6      # mostly the connection hangs; a new one answers in under a second
+WAYBACK_TILEMAP_ATTEMPTS = 3       # one on each host
+WAYBACK_CHAIN_TIMEOUT_S = 90       # the whole chain of a point: up to ~50 s in tests
+WAYBACK_METADATA_TIMEOUT_S = 45    # a release's first query can take ~30 s, a repeat 0.3 s
+WAYBACK_METADATA_RETRIES = 2
+WAYBACK_MAX_METADATA_REQUESTS = 6  # at a time; the date a run waits for goes first
+WAYBACK_QUIET_MS = 15_000          # this long without an answer from Esri, and the search counts as finished
 
 # Browser sign-in: Mapflow's public OAuth2 client for QGIS (the one the current plugin uses).
 # The client accepts one redirect address, so the plugin listens there for the sign-in code and
@@ -130,6 +147,11 @@ class Config:
         return f"{self.web_url}{MY_DATA_PATH}"
 
     @property
+    def wayback_relay_url(self) -> str:
+        """Where the capture dates of Esri Wayback are asked: Mapflow Web's relay, which follows the domain."""
+        return f"{self.web_url}{WAYBACK_RELAY_PATH}"
+
+    @property
     def oidc(self) -> str:
         return (self.auth_url or auth_url_for(self.env, self.domain)).rstrip("/")
 
@@ -156,17 +178,22 @@ class Config:
         return f"credentials/{self.env}/refresh_token"
 
 
-def load_config(settings=None) -> Config:
+def load_config(settings=None, variables=None) -> Config:
     """Environment from the QGIS global variable `mapflow_env` (as in the current plugin).
     The global variable `mapflow_ru`, `true` in any case, switches every address to the domain `mapflow.ru`;
     any other value, or none, keeps `mapflow.ai`.
     `mapflow_next/server`, `mapflow_next/auth_url` and `mapflow_next/web_url` override the API, sign-in
-    and Mapflow Web addresses for testing against a local or staging server; they are used as written."""
+    and Mapflow Web addresses for testing against a local or staging server; they are used as written.
+    The variables come from QGIS itself, not from their settings key: QGIS 4.2 moved them from `variables/<name>`
+    to `app/variables/items/<name>/value` and removes the old key when it starts."""
     if settings is None:
         from qgis.core import QgsSettings
         settings = QgsSettings()
-    env = (settings.value("variables/mapflow_env", "") or "production").strip().lower()
-    on = str(settings.value("variables/mapflow_ru", "") or "").strip().lower() == "true"
+    if variables is None:
+        from qgis.core import QgsApplication
+        variables = QgsApplication.customVariables()
+    env = str(variables.get("mapflow_env") or "").strip().lower() or "production"
+    on = str(variables.get("mapflow_ru") or "").strip().lower() == "true"
     domain = RU_DOMAIN if on else DOMAIN
     override = settings.value(f"{SETTINGS_GROUP}/server", "") or ""
     server = override.rstrip("/") or f"https://whitemaps-{env}.{domain}/rest"

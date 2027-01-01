@@ -70,6 +70,35 @@ class CostView:
 
 
 @dataclass
+class WaybackDate:
+    key: str                          # the capture date, YYYY-MM-DD
+    text: str                         # "20 Mar 2025 · 0.3 m · less detail"
+
+
+@dataclass
+class WaybackSlot:
+    """One image of Esri Wayback: its dates to choose from, and what is known of it over the area."""
+    title: str = ""                   # one image: none; change detection: "Image 1", or the date when chosen
+    dates: List[WaybackDate] = field(default_factory=list)
+    selected: Optional[str] = None
+    note: str = ""                    # its dates over the area, or why Run waits
+    warn: bool = False                # the note is a warning: the features will have no date
+    retry: bool = False               # the dates over the area did not come: Retry
+
+
+@dataclass
+class WaybackView:
+    """The Esri Wayback part of the imagery step (spec/002_G)."""
+    status: str = ""                  # "Finding images… 3 dates so far"
+    error: str = ""                   # Esri not answering, no images, one place only
+    retry: bool = False               # Try again, for the search
+    warning: str = ""                 # one image: parts of the area far apart
+    slots: List[WaybackSlot] = field(default_factory=list)
+    compare: Optional[bool] = None    # change detection: whether the map is split now; None: no button yet
+    show_timeline: bool = False       # change detection: the timeline over the map was hidden, and can be back
+
+
+@dataclass
 class SourceGroupView:
     """One source of a model with several sources: its title, rows, chosen row and error text."""
     title: str
@@ -96,6 +125,11 @@ class RunPage(QWidget):
     previewRequested = pyqtSignal()
     searchImageryRequested = pyqtSignal()
     runRequested = pyqtSignal()
+    waybackDateChosen = pyqtSignal(int, str)   # slot, capture date
+    waybackRetry = pyqtSignal()                # Try again: the search
+    waybackAreaRetry = pyqtSignal()            # Retry: the dates over the area
+    waybackCompare = pyqtSignal()              # Compare on the map, or stop comparing
+    waybackTimeline = pyqtSignal()             # Show timeline: the strip over the map
 
     def __init__(self, links: Links, parent=None):
         super().__init__(parent)
@@ -135,6 +169,7 @@ class RunPage(QWidget):
         self._groups_key = None
         self._switches: Dict[str, Toggle] = {}
         self._options_key = None
+        self._wayback_row: Optional[OptionRow] = None      # the Esri Wayback row: its dates go right under it
 
     # ---------- building ----------
 
@@ -272,6 +307,10 @@ class RunPage(QWidget):
         self.groups_box = QVBoxLayout()         # a model with several sources: one section per source
         self.groups_box.setSpacing(6)
         self.imagery_card.add(self.groups_box)
+        self.wayback_box = QVBoxLayout()        # change detection: the dates of Esri Wayback
+        self.wayback_box.setContentsMargins(0, 0, 0, 0)
+        self.imagery_card.add(self.wayback_box)
+        self._build_wayback_panel()
         self.imagery_error = label("", "error", wrap=True)
         self.imagery_error.setVisible(False)
         self.imagery_card.add(self.imagery_error)
@@ -281,6 +320,44 @@ class RunPage(QWidget):
         self.imagery_card.add(find)
         self.find_link = find
         return self.imagery_card
+
+    def _build_wayback_panel(self) -> None:
+        """Esri Wayback's dates and states. One widget that moves: under the Esri Wayback row for one image, in place
+        of the sources for change detection. It is never in a layout while that layout is emptied."""
+        panel = QWidget(self.imagery_card)
+        panel.setObjectName("mfWayback")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(6)
+        self.wayback_status = label("", "meta", wrap=True)
+        layout.addWidget(self.wayback_status)
+        self.wayback_error = Callout("warn", "", panel)
+        layout.addWidget(self.wayback_error)
+        self.wayback_retry = button("Try again", "outline", "refresh", size="sm")
+        self.wayback_retry.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.wayback_retry.clicked.connect(guarded(lambda *_: self.waybackRetry.emit()))
+        layout.addWidget(self.wayback_retry)
+        self.wayback_slots_box = QVBoxLayout()
+        self.wayback_slots_box.setSpacing(8)
+        layout.addLayout(self.wayback_slots_box)
+        self.wayback_warning = Callout("info", "", panel)
+        layout.addWidget(self.wayback_warning)
+        self.wayback_compare = button("Compare on the map", "outline", "image", size="sm")
+        self.wayback_compare.setToolTip("Split the map between the two images: the older one on the left")
+        self.wayback_compare.clicked.connect(guarded(lambda *_: self.waybackCompare.emit()))
+        layout.addWidget(self.wayback_compare)
+        self.wayback_timeline = button("Show timeline", "outline", "calendar", size="sm")
+        self.wayback_timeline.setToolTip("Choose the two dates on a timeline over the map")
+        self.wayback_timeline.clicked.connect(guarded(lambda *_: self.waybackTimeline.emit()))
+        layout.addWidget(self.wayback_timeline)
+        self.wayback_panel = panel
+        self.wayback_slot_titles: List[QLabel] = []
+        self.wayback_combos: List[Combo] = []
+        self.wayback_notes: List[QLabel] = []
+        self.wayback_note_retries: List[QPushButton] = []
+        self._wayback_slots_key = None
+        self._wayback_dates: List[tuple] = []
+        panel.hide()
 
     def _build_cost_bar(self) -> QWidget:
         bar = QFrame(self)
@@ -354,8 +431,9 @@ class RunPage(QWidget):
             self.model_combo.addItem("Choose a model…")
             self._model_ids.append("")
         for model in models:
-            # A custom model by the name its gallery card has (its display name may be the newer one)
-            self.model_combo.addItem(f"{model_title(model)} · custom" if model.is_custom else model.name)
+            # A custom or lab model by the name its gallery card has (its display name may be the newer one)
+            self.model_combo.addItem(f"{model_title(model)} · custom" if model.is_custom else
+                                     f"{model_title(model)} · lab" if model.is_lab else model.name)
             self._model_ids.append(model.id)
         self.model_combo.setCurrentIndex(self._model_ids.index(selected) if selected in self._model_ids else 0)
         del blocker
@@ -452,7 +530,9 @@ class RunPage(QWidget):
             self.area_hint_actions.addWidget(ButtonGrid(self.area_hint_buttons.values(), columns=2, gap=6))
         self.area_hint.setVisible(bool(text))
 
-    def set_imagery(self, rows: List[ImageryRow], selected: Optional[str], hint: str = "", error: str = "") -> None:
+    def set_imagery(self, rows: List[ImageryRow], selected: Optional[str], hint: str = "", error: str = "",
+                    wayback: Optional[WaybackView] = None) -> None:
+        """`wayback`: the dates of Esri Wayback, under its row, when that row is the chosen one."""
         self.imagery_hint.setText(hint)
         self.imagery_hint.setVisible(bool(hint))
         self.imagery_error.setText(error)
@@ -463,15 +543,135 @@ class RunPage(QWidget):
             self._source_groups = {}
             self.source_group_titles, self.source_group_rows = [], []
             self._rows_key = None
+        if self.wayback_box.indexOf(self.wayback_panel) >= 0:   # back from change detection
+            self._park_wayback()
+            self._rows_key = None
         self.find_link.setVisible(True)
         key = (tuple(astuple(r) for r in rows), selected)
-        if key == self._rows_key:
-            return                      # nothing changed: keep the widgets (and the focus) as they are
-        self._rows_key = key
-        clear_layout(self.rows_box)
-        self._rows, self.group_labels, self._groups = self._fill_rows(
-            self.rows_box, rows, selected, self.imageryChosen.emit, self.zoomChosen.emit,
-            lambda name: name, {})
+        if key != self._rows_key:
+            self._rows_key = key
+            self._park_wayback()
+            clear_layout(self.rows_box)
+            self._wayback_row = None
+            self._rows, self.group_labels, self._groups = self._fill_rows(
+                self.rows_box, rows, selected, self.imageryChosen.emit, self.zoomChosen.emit,
+                lambda name: name, {})
+        row = self._wayback_row
+        if wayback is None or row is None:
+            self._park_wayback()
+            return
+        at = self.rows_box.indexOf(row)
+        if self.rows_box.indexOf(self.wayback_panel) != at + 1:
+            self._park_wayback()
+            self.rows_box.insertWidget(at + 1, self.wayback_panel)
+        self._render_wayback(wayback)
+
+    def set_wayback_pair(self, view: WaybackView, hint: str = "") -> None:
+        """Change detection: two dates of Esri Wayback in place of the rows of each source."""
+        self.imagery_hint.setText(hint)
+        self.imagery_hint.setVisible(bool(hint))
+        self.imagery_error.setVisible(False)
+        self.find_link.setVisible(False)
+        if self._rows_key is not None or self._rows:
+            self._park_wayback()
+            clear_layout(self.rows_box)
+            self._rows, self.group_labels, self._groups, self._rows_key = [], [], {}, None
+            self._wayback_row = None
+        if self._groups_key is not None:
+            clear_layout(self.groups_box)
+            self._groups_key = None
+            self._source_groups = {}
+            self.source_group_titles, self.source_group_rows = [], []
+        if self.wayback_box.indexOf(self.wayback_panel) < 0:
+            self._park_wayback()
+            self.wayback_box.addWidget(self.wayback_panel)
+        self._render_wayback(view)
+
+    def _park_wayback(self) -> None:
+        """Out of the layout it is in, so that emptying that layout does not delete it. It keeps its parent."""
+        panel = self.wayback_panel
+        for box in (self.rows_box, self.wayback_box):
+            if box.indexOf(panel) >= 0:
+                box.removeWidget(panel)
+        panel.hide()
+
+    def _render_wayback(self, view: WaybackView) -> None:
+        self.wayback_status.setText(view.status)
+        self.wayback_status.setVisible(bool(view.status))
+        self.wayback_error.set("warn", html.escape(view.error))
+        self.wayback_retry.setVisible(view.retry)
+        self.wayback_warning.set("info", html.escape(view.warning))
+        self.wayback_compare.setVisible(view.compare is not None)
+        self.wayback_compare.setText("Stop comparing" if view.compare else "Compare on the map")
+        self.wayback_timeline.setVisible(view.show_timeline)
+        if len(view.slots) != len(self.wayback_combos):
+            self._build_wayback_slots(len(view.slots))
+        for index, slot in enumerate(view.slots):
+            title = self.wayback_slot_titles[index]
+            title.setText(slot.title)
+            title.setVisible(bool(slot.title))
+            self._fill_dates(index, slot)
+            note = self.wayback_notes[index]
+            note.setText(slot.note)
+            set_prop(note, "role", "callout-warn" if slot.warn else "meta")
+            note.setVisible(bool(slot.note))
+            self.wayback_note_retries[index].setVisible(slot.retry)
+        self.wayback_panel.show()
+
+    def _build_wayback_slots(self, count: int) -> None:
+        clear_layout(self.wayback_slots_box)
+        self.wayback_slot_titles, self.wayback_combos, self.wayback_notes, self.wayback_note_retries = [], [], [], []
+        self._wayback_dates = []
+        for index in range(count):
+            box = QVBoxLayout()
+            box.setSpacing(4)
+            title = label("", "title")
+            combo = Combo(self.wayback_panel)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+            combo.setToolTip("Capture date of the image at your area. Older images come with less detail")
+            combo.activated.connect(guarded(lambda i, slot=index, c=combo: self._wayback_activated(slot, c, i)))
+            note_row = QHBoxLayout()
+            note_row.setSpacing(6)
+            note = label("", "meta", wrap=True)
+            retry = link("Retry", external=False)
+            retry.setToolTip("Ask Esri again for the capture dates over your area")
+            retry.clicked.connect(guarded(lambda *_: self.waybackAreaRetry.emit()))
+            note_row.addWidget(note, 1)
+            note_row.addWidget(retry, 0, Qt.AlignmentFlag.AlignTop)
+            for item in (title, combo):
+                box.addWidget(item)
+            box.addLayout(note_row)
+            self.wayback_slots_box.addLayout(box)
+            self.wayback_slot_titles.append(title)
+            self.wayback_combos.append(combo)
+            self.wayback_notes.append(note)
+            self.wayback_note_retries.append(retry)
+            self._wayback_dates.append(None)
+
+    def _fill_dates(self, index: int, slot: WaybackSlot) -> None:
+        """The combo's items change only when the dates do: a new date arriving keeps an open list open."""
+        combo = self.wayback_combos[index]
+        key = (tuple(astuple(d) for d in slot.dates), slot.selected)
+        if key == self._wayback_dates[index]:
+            return
+        self._wayback_dates[index] = key
+        blocker = QSignalBlocker(combo)
+        combo.clear()
+        if slot.selected is None:
+            combo.addItem("Choose a date…" if slot.dates else "No dates yet", "")
+        for date in slot.dates:
+            combo.addItem(date.text, date.key)
+        keys = [combo.itemData(i) for i in range(combo.count())]
+        combo.setCurrentIndex(keys.index(slot.selected) if slot.selected in keys else 0)
+        combo.setEnabled(bool(slot.dates))
+        del blocker
+
+    @guarded
+    def _wayback_activated(self, slot: int, combo: QComboBox, index: int) -> None:
+        key = combo.itemData(index)
+        if key:
+            self.waybackDateChosen.emit(slot, key)
 
     def set_source_groups(self, groups: List[SourceGroupView], hint: str = "") -> None:
         """A model with several sources: one section per source in index order (title, rows, error)."""
@@ -479,6 +679,7 @@ class RunPage(QWidget):
         self.imagery_hint.setVisible(bool(hint))
         self.imagery_error.setVisible(False)
         self.find_link.setVisible(False)
+        self._park_wayback()
         if self._rows_key is not None or self._rows:
             clear_layout(self.rows_box)
             self._rows, self.group_labels, self._groups, self._rows_key = [], [], {}, None
@@ -529,6 +730,8 @@ class RunPage(QWidget):
             row = OptionRow(spec.title, spec.meta, title_detail=spec.price if inline_price else "")
             chosen = spec.key == selected
             row.set_selected(chosen)
+            if spec.key == "wayback" and box is self.rows_box:
+                self._wayback_row = row
             if spec.disabled:
                 # The reason is the row's meta line and its tip; there is nothing to click, choose or zoom
                 row.setEnabled(False)
@@ -660,7 +863,8 @@ class RunPage(QWidget):
         self.balance.setText(view.balance)
         self.top_up.setVisible(view.show_top_up)
 
-    def set_issues(self, issues: List[Issue], busy: bool = False) -> None:
+    def set_issues(self, issues: List[Issue], busy: bool = False, waiting: str = "") -> None:
+        """`waiting`: what the run waits for, on the button, when that is all that stops it."""
         blocking = [i for i in issues if i.field in ("account",)]
         # Steps show their own hints; the bar only repeats what no step can show. Its first way out (Top up) is
         # a button on the right, any others links in the text
@@ -670,4 +874,4 @@ class RunPage(QWidget):
         self.issues.set("warn", issue_html(replace(issue, links=tuple(ways[1:])), self.links) if issue else "")
         self.issues.set_action(*((ways[0][0], where_to[ways[0][1]]) if ways else ()))
         self.run_button.setEnabled(not issues and not busy)
-        self.run_button.setText("Starting…" if busy else "Run processing")
+        self.run_button.setText("Starting…" if busy else waiting or "Run processing")

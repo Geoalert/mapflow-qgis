@@ -12,7 +12,7 @@ from ..api.http import ApiError, Http
 from ..api.oauth import BrowserSignIn, refresh_tokens
 from ..config import POLL_FAILURES_BEFORE_ALERT, STATUS_IDLE_INTERVAL_MS, STATUS_INTERVAL_MS, Config
 from ..core.failures import ALERT, STOP, TRANSIENT_KINDS, PollFailures, poll_notice
-from ..core.models import Project, UserStatus
+from ..core.models import Model, Project, UserStatus
 from ..core.oauth import Tokens
 from ..core.versions import format_version, requires_upgrade
 from ..core.guard import guarded
@@ -26,6 +26,7 @@ LEGACY_AUTH_CONFIG_ID = "auth_config_id"      # 4.0 prereleases: the id of the t
 class Session(QObject):
     stateChanged = pyqtSignal(str)
     statusChanged = pyqtSignal(object)        # UserStatus
+    labModelsChanged = pyqtSignal(list)       # [Model] of GET /models/lab
     projectsChanged = pyqtSignal(list)        # [Project]
     projectChanged = pyqtSignal(object)       # Project
     error = pyqtSignal(str)
@@ -37,6 +38,7 @@ class Session(QObject):
         self.method: Optional[str] = None
         self.email = ""
         self.status: Optional[UserStatus] = None
+        self.lab_models: List[Model] = []                 # GET /models/lab, read once per sign-in
         self.projects: List[Project] = []
         self.project: Optional[Project] = None
         self.default_project: Optional[Project] = None    # what Mapflow answered for projects/default at sign-in
@@ -117,6 +119,9 @@ class Session(QObject):
             self.settings.remove(key)
         self.status, self.project, self.projects, self.method, self.email = None, None, [], None, ""
         self.default_project = None
+        if self.lab_models:
+            self.lab_models = []
+            self.labModelsChanged.emit([])
         self._set_state(SIGNED_OUT)
 
     def stop(self) -> None:
@@ -230,6 +235,7 @@ class Session(QObject):
         self._status_poll.succeeded()
         self._set_state(SIGNED_IN)
         self.refresh_status()
+        self.load_lab_models()
         self._timer.start()
         wanted = self.settings.value("project_id", "") or default.id
         if wanted == default.id:
@@ -300,6 +306,22 @@ class Session(QObject):
                     self.error.emit(text)
 
         self.api.user_status(self._on_status, on_error=failed)
+
+    def load_lab_models(self) -> None:
+        """The lab models: Mapflow runs them for anyone, but lists one in /user/status and in a project only where it
+        was turned on, so the plugin reads them here (spec/002_api.md § The account's models). They change seldom:
+        once per sign-in. Unavailable, the plugin goes on without them, as Mapflow Web does; Http logs why."""
+        if self.state != SIGNED_IN:
+            return
+
+        def done(models: List[Model]) -> None:
+            if self.state != SIGNED_IN or [m.id for m in models] == [m.id for m in self.lab_models] and \
+                    models == self.lab_models:
+                return
+            self.lab_models = models
+            self.labModelsChanged.emit(models)
+
+        self.api.lab_models(done, on_error=lambda _error: None)
 
     def _on_status(self, status: UserStatus) -> None:
         self._status_pending = False

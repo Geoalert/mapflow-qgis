@@ -39,6 +39,9 @@ def source_lines(processing: Processing, provider_names: Dict[str, str], mosaic_
     lines = []
     for source in processing.sources:
         what = source_info_text(source.info, provider_names, mosaic_names) or "Imagery not shown"
+        if source.info.is_wayback:
+            lines.append(what)          # named by its date and zoom, not by the model's label (spec/002_G)
+            continue
         if source.info.zoom and f"z{source.info.zoom}" not in what:
             what += f" z{source.info.zoom}"
         lines.append(f"{source.title}: {what}")
@@ -51,6 +54,11 @@ def source_info_text(source: SourceInfo, provider_names: Dict[str, str], mosaic_
         return f"{name} z{source.zoom}" if source.zoom else name
     if source.kind == "my_imagery":
         return mosaic_names.get(source.mosaic_id or "", "My imagery")
+    if source.is_wayback:
+        # "14 Oct 2013 · Esri Wayback, zoom 19"
+        text = f"Esri Wayback, zoom {source.zoom}" if source.zoom else "Esri Wayback"
+        when = source.acquired
+        return f"{when.day} {when:%b %Y} · {text}" if when else text
     if source.kind == "catalog":
         return f"{source.provider or 'Catalog'} image"
     if source.kind == "custom":

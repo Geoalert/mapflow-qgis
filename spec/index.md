@@ -20,6 +20,10 @@ Data Catalog (My Imagery): mosaics, images, upload, download, storage limits. In
 ### 002_D_search_api.md
 Imagery Search: Mapflow catalog search.
 
+### 002_G_esri_wayback.md
+Esri Wayback: Esri's imagery archive by capture date, as one image for any tile model and as two dates for change
+detection. What Mapflow accepts, the Esri hosts, how the dates of an area are found, the date sent with the run.
+
 ## 002_F_plan_processing_api.md
 Planned processing: create/list/update/delete, run from template, and template status/actions.
 Mapflow Next only lists planned processings and opens them in Mapflow Web (§ Plugin behaviour in Mapflow Next).

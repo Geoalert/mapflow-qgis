@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .tile_layers import host_of
+from .wayback import ESRI_WAYBACK, FALLBACK_ZOOM, model_zoom
 
 
 def parse_datetime(value: Any) -> Optional[datetime]:
@@ -154,6 +155,7 @@ class Model:
     created: Optional[datetime] = None
     recommended_zoom: Optional[int] = None      # requirements › sources › xyz › recommended, when Mapflow sets it
     sources: List[WorkflowSource] = field(default_factory=list)
+    wayback_zoom: int = FALLBACK_ZOOM           # the zoom it gets Esri Wayback images on (spec/002_G § Zoom)
 
     @property
     def source_count(self) -> int:
@@ -187,12 +189,24 @@ class Model:
                    display_name=str(data.get("displayName") or "").strip(),
                    created=parse_datetime(data.get("created")),
                    recommended_zoom=_recommended_zoom(data.get("requirements")),
-                   sources=WorkflowSource.list_from_api(data.get("sources")))
+                   sources=WorkflowSource.list_from_api(data.get("sources")),
+                   wayback_zoom=model_zoom(data.get("requirements")))
 
     @property
     def is_custom(self) -> bool:
         """Made for this account and connected to it (`kind: custom` in /user/status)."""
         return self.kind == "custom"
+
+    @property
+    def is_lab(self) -> bool:
+        """A new Mapflow model, still in the lab (`kind: lab`): any user may run it, but Mapflow lists it only where
+        it was turned on (white-maps-backend docs/lab-configs.md)."""
+        return self.kind == "lab"
+
+    @property
+    def own_card(self) -> bool:
+        """It has a card of its own in the gallery, and Mapflow's scenarios never take it by keyword."""
+        return self.is_custom or self.is_lab
 
     @property
     def options(self) -> List[Block]:
@@ -301,6 +315,10 @@ class UserStatus:
         providers, seen = [], set()
         for item in data.get("dataProviders") or []:
             provider = DataProvider.from_api(item)
+            # Mapflow lists Esri Wayback here but refuses it as a basemap (`dataProvider`): a release goes only as
+            # `imagerySearch` (spec/002_G_esri_wayback.md § The provider row)
+            if provider.name.lower() == ESRI_WAYBACK:
+                continue
             if provider.name and provider.name not in seen:
                 seen.add(provider.name)
                 providers.append(provider)
@@ -359,20 +377,49 @@ class UserStatus:
         return self.min_areas.get((provider or "").lower(), 0.0)
 
 
-def offered_models(project_models: List["Model"], status: Optional["UserStatus"]) -> List["Model"]:
+def offered_models(project_models: List["Model"], status: Optional["UserStatus"],
+                   lab: Sequence["Model"] = ()) -> List["Model"]:
     """The models the run form offers: the project's, then every other model of /user/status (any kind) that the
-    project doesn't list, as Mapflow Web does. A custom model the project lists too keeps the project's prices and
-    options, and is named as the account's."""
-    custom = {m.id: m for m in (status.custom_models if status else [])}
-    models = [replace(m, kind=custom[m.id].kind, display_name=custom[m.id].display_name or m.display_name)
-              if m.id in custom else m for m in project_models]
+    project doesn't list, as Mapflow Web does, then the lab models of `GET /models/lab` that neither lists. A custom
+    or lab model the project lists too keeps the project's prices and options, and is named and marked as the
+    account's."""
+    own = {m.id: m for m in (status.custom_models if status else [])}
+    for m in lab:
+        own.setdefault(m.id, m)
+    models = [replace(m, kind=own[m.id].kind, display_name=own[m.id].display_name or m.display_name)
+              if m.id in own else m for m in project_models]
     known = {m.id for m in models}
-    # The custom ones first (newest first), then the others in the order /user/status lists them
-    for m in list(custom.values()) + [m for m in (status.models if status else []) if not m.is_custom]:
+    # The custom ones first (newest first), then the others in the order /user/status lists them, then the lab
+    custom = list(status.custom_models if status else [])
+    others = [m for m in (status.models if status else []) if not m.is_custom]
+    for m in custom + others + list(lab):
         if m.id not in known:
             known.add(m.id)
             models.append(m)
     return models
+
+
+def lab_models(data: Any) -> List["Model"]:
+    """`GET /models/lab`: every active lab model, by display name. Each item holds the model as /user/status does
+    (`workflowDef`), and where the caller turned it on, which the plugin doesn't need."""
+    found = []
+    for item in data if isinstance(data, list) else []:
+        model = item.get("workflowDef") if isinstance(item, dict) else None
+        if isinstance(model, dict) and model.get("id"):
+            found.append(replace(Model.from_api(model), kind="lab"))
+    return found
+
+
+def own_card_models(status: Optional["UserStatus"], lab: Sequence["Model"]) -> List["Model"]:
+    """The models with a card of their own in "Custom models": the account's custom ones (newest first), then the
+    lab models, those /user/status lists and those of /models/lab, once each."""
+    found = list(status.custom_models if status else [])
+    known = {m.id for m in found}
+    for m in [m for m in (status.models if status else []) if m.is_lab] + list(lab):
+        if m.id not in known:
+            known.add(m.id)
+            found.append(m)
+    return found
 
 
 def is_linked(model: "Model", project_models: List["Model"]) -> bool:
@@ -510,6 +557,14 @@ class Message:
     text: str = ""
 
 
+def _day(value: Any) -> Optional[date]:
+    """A `YYYY-MM-DD` date; None for anything else."""
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class SourceInfo:
     """What imagery a processing ran on, normalised from the v2 `params.sourceParams` shape."""
@@ -520,11 +575,17 @@ class SourceInfo:
     image_ids: List[str] = field(default_factory=list)
     url: str = field(default="", repr=False)    # custom: the tile address the processing was started with
     source_type: str = ""                       # custom: XYZ | TMS | QUADKEY
+    acquired: Optional[date] = None             # catalog: the capture date sent with the run (Esri Wayback)
 
     @property
     def host(self) -> str:
         """The host of a custom tile address: all that a card shows of it, since an address can carry a key."""
         return host_of(self.url)
+
+    @property
+    def is_wayback(self) -> bool:
+        """An Esri Wayback image: `image_ids` holds its release."""
+        return self.kind == "catalog" and self.provider.lower() == ESRI_WAYBACK
 
     @classmethod
     def from_params(cls, params: Optional[dict]) -> "SourceInfo":
@@ -547,7 +608,7 @@ class SourceInfo:
         if source.get("imagerySearch"):
             p = source["imagerySearch"]
             return cls("catalog", provider=p.get("dataProvider") or "", zoom=zoom(p.get("zoom")),
-                       image_ids=list(p.get("imageIds") or []))
+                       image_ids=list(p.get("imageIds") or []), acquired=_day(p.get("acquisitionDate")))
         if source.get("userDefined"):
             # The login and password of the layer are never read back
             p = source["userDefined"]
@@ -575,6 +636,12 @@ class ProcessingSource:
     def title(self) -> str:
         """What the card and the map call this source (see `source_word`)."""
         return source_word(self.label, self.index)
+
+    @property
+    def caption(self) -> str:
+        """What the split map calls this image: its capture date ("14 Oct 2013"), else its title."""
+        day = self.info.acquired
+        return f"{day.day} {day:%b %Y}" if day else self.title
 
     @classmethod
     def from_api(cls, item: dict, position: int = 0) -> "ProcessingSource":
@@ -677,6 +744,16 @@ class Processing:
     @property
     def is_multi_source(self) -> bool:
         return len(self.sources) > 1
+
+    @property
+    def compared(self) -> List[ProcessingSource]:
+        """[older, newer] for change detection, which is any processing of exactly two sources, whatever their
+        labels (spec/002_G § Change detection); [] for another. The older image is the first one, unless the
+        labels say the opposite."""
+        if len(self.sources) != 2:
+            return []
+        labels = [(source.label or "").lower() for source in self.sources]
+        return self.sources[::-1] if labels == ["after", "before"] else list(self.sources)
 
     @property
     def is_done(self) -> bool:

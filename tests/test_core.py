@@ -12,8 +12,8 @@ from mapflow_next.core.scenarios import Catalogue, match_model, resolve, scenari
 from mapflow_next.config import RESOURCES, Config, Links, load_config
 from mapflow_next.core import oauth
 
-from .fixtures import (BUILDINGS, FOREST, MULTI, ROADS, OPEN_DATA, MAPBOX, PROJECT, STATUS, planned_json,
-                       processing_json)
+from .fixtures import (ARCGIS, BUILDINGS, ESRI_WAYBACK, FOREST, MULTI, ROADS, OPEN_DATA, MAPBOX, PROJECT, STATUS,
+                       planned_json, processing_json)
 
 
 def test_model_prices_and_options():
@@ -108,6 +108,14 @@ def test_status_and_providers():
     assert mapbox.zooms == [17, 18, 19]
     assert mapbox.nearest_zoom(20) == 19 and mapbox.nearest_zoom(None) == 19
     assert mapbox.price_at(18) == 3
+
+
+def test_esri_wayback_is_not_a_basemap():
+    """spec/002_G § The provider row: Mapflow lists Esri Wayback with the basemaps and refuses it as `dataProvider`,
+    so the run form never offers it as one, whatever its place in the list and the case of its name."""
+    assert [p.name for p in UserStatus.from_api(STATUS).data_providers] == ["mapbox", "arcgis"]
+    first = dict(STATUS, dataProviders=[dict(ESRI_WAYBACK, name="ESRI_Wayback"), ARCGIS])
+    assert [p.name for p in UserStatus.from_api(first).data_providers] == ["arcgis"]
 
 
 def test_project_roles():
@@ -309,8 +317,9 @@ def test_sign_in_addresses():
     production = Config("production", "https://whitemaps-production.mapflow.ai/rest")
     assert production.authorize_url == "https://auth.mapflow.ai/auth/realms/mapflow/protocol/openid-connect/auth"
     assert production.redirect_uri == "http://127.0.0.1:7070/qgis"
-    settings = {"variables/mapflow_env": "staging", "mapflow_next/auth_url": "http://localhost:9/oidc/"}
-    staging = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})())
+    settings = {"mapflow_next/auth_url": "http://localhost:9/oidc/"}
+    staging = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})(),
+                          {"mapflow_env": "staging"})
     assert staging.server == "https://whitemaps-staging.mapflow.ai/rest"
     assert staging.token_url == "http://localhost:9/oidc/token"
 
@@ -329,8 +338,8 @@ def test_sign_in_host_of_each_environment(env, base):
 
 @pytest.mark.parametrize("env", ["production", "staging", "internal", "duty"])
 def test_sign_in_override_wins_in_every_environment(env):
-    settings = {"variables/mapflow_env": env, "mapflow_next/auth_url": "http://localhost:9/oidc/"}
-    config = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})())
+    settings = {"mapflow_next/auth_url": "http://localhost:9/oidc/"}
+    config = load_config(type("S", (), {"value": lambda self, k, d=None: settings.get(k, d)})(), {"mapflow_env": env})
     assert config.token_url == "http://localhost:9/oidc/token"
     assert config.authorize_url == "http://localhost:9/oidc/auth"
 
@@ -350,13 +359,13 @@ WEB_PREFIX = {"production": "app", "staging": "app", "internal": "app", "duty": 
 
 
 def _load(domain=None, env=None, **overrides):
-    values = {}
+    variables = {}
     if domain is not None:
-        values["variables/mapflow_ru"] = domain
+        variables["mapflow_ru"] = domain
     if env is not None:
-        values["variables/mapflow_env"] = env
-    values.update({f"mapflow_next/{key}": value for key, value in overrides.items()})
-    return load_config(type("S", (), {"value": lambda self, k, d=None: values.get(k, d)})())
+        variables["mapflow_env"] = env
+    values = {f"mapflow_next/{key}": value for key, value in overrides.items()}
+    return load_config(type("S", (), {"value": lambda self, k, d=None: values.get(k, d)})(), variables)
 
 
 @pytest.mark.parametrize("value", ["true", "TRUE", " True ", "tRuE\n", True])
@@ -2899,6 +2908,68 @@ def test_the_catalogue_puts_the_account_models_first_in_custom_and_takes_them_aw
     assert catalogue.get("model:wd-custom-solar") is None
 
 
+# ---------- lab models (GET /models/lab; spec/002_api.md § The account's models) ----------
+
+def _lab_item(model, on_account=False):
+    return {"workflowDef": model, "activeOnAccount": on_account, "activeProjectIds": []}
+
+
+def test_lab_models_come_from_their_catalog_marked_lab():
+    from mapflow_next.core.models import lab_models
+    from .fixtures import LAB_POOLS, TWO_SOURCES
+    change = dict(TWO_SOURCES, id="wd-lab-cd", name="Buildings change detection", kind=None)
+    models = lab_models([_lab_item(LAB_POOLS), _lab_item(change, True), {"workflowDef": None}, "x",
+                         {"workflowDef": {"name": "no id"}}])
+    assert [(m.id, m.kind, m.is_lab, m.own_card) for m in models] == [
+        ("wd-lab-pools", "lab", True, True), ("wd-lab-cd", "lab", True, True)]
+    assert models[1].source_count == 2
+    assert lab_models(None) == [] and lab_models({"items": []}) == [] and lab_models([]) == []
+
+
+def test_the_run_form_offers_the_lab_models_nobody_lists_after_the_others():
+    from mapflow_next.core.models import is_linked, lab_models, offered_models
+    from .fixtures import CUSTOM_SOLAR, LAB_POOLS
+    cd = dict(BUILDINGS, id="wd-lab-cd", name="Buildings change detection", kind="lab",
+              sources=[{"index": 0, "label": "image1"}, {"index": 1, "label": "image2"}])
+    lab = lab_models([_lab_item(LAB_POOLS, True), _lab_item(cd)])
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS]))
+    project = [Model.from_api(BUILDINGS), Model.from_api(dict(cd, kind=""))]       # the project links the CD
+    offered = offered_models(project, status, lab)
+    assert [m.id for m in offered] == ["wd-buildings", "wd-lab-cd", "wd-custom-solar", "wd-forest", "wd-roads",
+                                       "wd-lab-pools"]
+    assert offered[1].is_lab                     # a project's model is marked as the lab list says
+    alone = offered_models([Model.from_api(BUILDINGS)], status, lab)
+    assert [m.id for m in alone][-2:] == ["wd-lab-pools", "wd-lab-cd"] and not is_linked(alone[-1], project[:1])
+    assert offered_models(project[:1], None, lab)[-2:] == lab
+
+
+def test_lab_models_are_cards_after_the_custom_ones_and_no_scenario_takes_them(catalogue):
+    from mapflow_next.core.models import lab_models, own_card_models
+    from mapflow_next.core.scenarios import account_scenario
+    from .fixtures import CUSTOM_SOLAR, LAB_POOLS
+    cd = dict(BUILDINGS, id="wd-lab-cd", name="Buildings change detection", displayName="Buildings change detection",
+              description="", sources=[{"index": 0, "label": "image1"}, {"index": 1, "label": "image2"}])
+    lab = lab_models([_lab_item(LAB_POOLS), _lab_item(cd)])
+    status = UserStatus.from_api(dict(STATUS, models=STATUS["models"] + [CUSTOM_SOLAR, LAB_POOLS]))
+    assert [m.id for m in own_card_models(status, lab)] == ["wd-custom-solar", "wd-lab-pools", "wd-lab-cd"]
+    assert [m.id for m in own_card_models(None, lab)] == ["wd-lab-pools", "wd-lab-cd"]
+    card = account_scenario(lab[1])
+    assert card.lab and card.account and card.categories == ["custom"] and card.images == "2 images"
+    assert card.short == "A new Mapflow model, still in the lab." and "lab" in card.long
+    assert not account_scenario(Model.from_api(CUSTOM_SOLAR)).lab
+    # "Buildings change detection" never stands in for Mapflow's Buildings
+    assert resolve(catalogue.get("buildings"), [lab[1]]).model is None
+    assert resolve(catalogue.get("buildings"), [lab[1], Model.from_api(BUILDINGS)]).model.id == "wd-buildings"
+    catalogue.set_account_models(own_card_models(status, lab))
+    try:
+        custom = [s.id for s in catalogue.in_category("custom")]
+        assert custom[:3] == ["model:wd-custom-solar", "model:wd-lab-pools", "model:wd-lab-cd"]
+        assert resolve(catalogue.get("model:wd-lab-cd"), [lab[1]]).model is lab[1]
+        assert scenario_for_model(catalogue, lab[1], []).id == "model:wd-lab-cd"
+    finally:
+        catalogue.set_account_models([])
+
+
 def test_the_default_project_is_called_home():
     """As in Mapflow Web: the default project is Home, for processings in no project; the others keep their name."""
     me = "me@example.com"
@@ -3040,6 +3111,27 @@ def test_processing_output_sources_are_parsed_in_index_order():
     assert "rasterLogin" not in repr(processing) and "p'" not in repr(second.info)
 
 
+def test_change_detection_is_two_sources_older_first():
+    """spec/002_G § Change detection: any two sources, whatever their labels."""
+    data = _multi_processing_json()
+    before, after = Processing.from_api(data).compared
+    assert (before.index, after.index) == (0, 1) and (before.caption, after.caption) == ("Before", "After")
+    # Esri Wayback: named by the capture date
+    for source, day in ((data["sources"][1], "2013-10-14"), (data["sources"][0], "2026-03-01")):
+        source["label"] = None
+        source["sourceParams"] = {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["1"], "zoom": 17,
+                                                    "acquisitionDate": day}}
+    assert [source.caption for source in Processing.from_api(data).compared] == ["14 Oct 2013", "1 Mar 2026"]
+    data["sources"][0]["sourceParams"]["imagerySearch"]["acquisitionDate"] = "no date"
+    assert [source.caption for source in Processing.from_api(data).compared] == ["14 Oct 2013", "Image 2"]
+    # the labels win over the order
+    data["sources"][0]["label"], data["sources"][1]["label"] = "before", "after"
+    assert [source.index for source in Processing.from_api(data).compared] == [1, 0]
+    assert Processing.from_api(processing_json("p1", "OK", 100)).compared == []
+    data["sources"].append(dict(data["sources"][0], index=2))
+    assert Processing.from_api(data).compared == []
+
+
 def test_processing_without_sources_counts_as_one():
     data = processing_json("p1", "OK", 100)
     data["rasterLayer"] = {"id": "r", "tileUrl": "https://t.example/{z}/{x}/{y}", "tileJsonUrl": "https://t.example/j"}
@@ -3100,14 +3192,15 @@ def test_payload_of_two_sources_takes_credentials_per_index():
 
 
 def test_issues_name_the_missing_source():
-    draft = _source_draft(2, extra_imagery=[])
+    draft = _source_draft(3, extra_imagery=[_tile_choice(zoom=17)])
     project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
     texts = [i.text for i in draft.issues(project, status) if i.field == "imagery"]
-    assert texts == ["Choose imagery for Image 2."]
-    assert _source_draft(2).issues(project, status) == []
+    assert texts == ["Choose imagery for Image 3."]
+    other = _tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17)
+    assert _source_draft(3, extra_imagery=[_tile_choice(zoom=17), other]).issues(project, status) == []
     draft.imagery = None
     assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == \
-        ["Choose imagery for Image 1.", "Choose imagery for Image 2."]
+        ["Choose imagery for Image 1.", "Choose imagery for Image 3."]
     one = _source_draft(1)
     one.imagery = None
     assert [i.text for i in one.issues(project, status) if i.field == "imagery"] == ["Choose imagery."]
@@ -3187,12 +3280,25 @@ def test_fit_sources_removes_kinds_a_several_source_model_refuses():
 
 
 def test_fit_sources_keeps_provider_and_tile_choices():
-    draft = _source_draft(2)
+    draft = _source_draft(3)
     tile = _tile_choice(zoom=17)
-    draft.extra_imagery = [tile]
+    draft.extra_imagery = [tile, None]
     before = draft.imagery
     draft.fit_sources()
-    assert draft.imagery is before and draft.extra_imagery == [tile]
+    assert draft.imagery is before and draft.extra_imagery == [tile, None]
+
+
+def test_change_detection_takes_esri_wayback_only():
+    """spec/002_G § Change detection: any model with exactly two sources, on two dates of Esri Wayback."""
+    draft = _source_draft(2)
+    assert draft.change_detection and not _source_draft(3).change_detection and not _source_draft(1).change_detection
+    draft.extra_imagery = [_tile_choice(zoom=17)]
+    draft.fit_sources()
+    assert draft.imagery is None and draft.extra_imagery == [None]
+    older, newer = _wayback_choice(48232, "2013-10-14"), _wayback_choice(10, "2024-05-01")
+    draft.imagery, draft.extra_imagery = newer, [older]
+    draft.fit_sources()
+    assert draft.imagery is newer and draft.extra_imagery == [older]
 
 
 def test_fit_sources_cuts_the_list_to_the_model():
@@ -3257,14 +3363,22 @@ def test_issues_of_a_several_source_draft():
     def texts(draft):
         return [i.text for i in draft.issues(project, status) if i.field == "imagery"]
 
-    draft = _labelled_draft(["before", "after"])
+    draft = _labelled_draft(["before", "middle", "after"], extra_imagery=[_tile_choice(zoom=17), None])
+    draft.extra_imagery = [_tile_choice(zoom=17), _tile_choice("https://other.example/{z}/{x}/{y}.png", zoom=17)]
     assert texts(draft) == []
-    draft.extra_imagery = [ImageryChoice.from_mosaic("m", "A")]
+    draft.extra_imagery[1] = ImageryChoice.from_mosaic("m", "A")
     assert texts(draft) == ["After: Choose a data provider or a QGIS tile layer."]
-    draft.extra_imagery = [ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)]
+    draft.extra_imagery[1] = ImageryChoice.from_provider(DataProvider.from_api(MAPBOX), 19)
     assert texts(draft) == ["Before and After are the same imagery. Choose a different one for each image."]
-    draft.extra_imagery = [None]
+    draft.extra_imagery[1] = None
     assert texts(draft) == ["Choose imagery for After."]
+    # change detection: two dates of Esri Wayback
+    pair = _labelled_draft(["image1", "image2"])
+    assert texts(pair) == ["Choose two dates of Esri Wayback."]
+    pair.imagery, pair.extra_imagery = _wayback_choice(1, "2020-01-01"), [_wayback_choice(2, "2020-01-01")]
+    assert texts(pair) == ["Both images are of one date. Choose two different dates."]
+    pair.extra_imagery = [_wayback_choice(2, "2021-06-30")]
+    assert texts(pair) == []
     # nothing of this for one source
     one = _source_draft(1)
     one.imagery = ImageryChoice.from_mosaic("m", "A")
@@ -3327,3 +3441,556 @@ def test_cost_lines_by_source():
     assert cost_lines_by_source(["Image 1", "Image 2", "Image 3"], details)[2] == "Image 3: 0 credits"
     big = CostDetails(data_cost=1200, processing_cost=3000, data_cost_by_source={0: 1200})
     assert cost_lines_by_source(["a"], big) == ["a: 1,200 credits", "Processing: 3,000 credits"]
+
+
+# ---------- Esri Wayback (spec/002_G_esri_wayback.md) ----------
+
+def _releases():
+    from mapflow_next.core.wayback import Release
+    return [Release(n, f"2025-0{9 - i}-01", f"World_Imagery_Metadata_2025_r0{9 - i}")
+            for i, n in enumerate((95, 94, 93, 92, 91))]
+
+
+def test_wayback_release_list_from_the_capabilities():
+    """§ The hosts: releases newest first from WMTSCapabilities.xml, each with its metadata service; a layer with no
+    release number is left out."""
+    from mapflow_next.core.wayback import parse_releases
+    from .fixtures import WAYBACK_CAPABILITIES
+    releases = parse_releases(WAYBACK_CAPABILITIES)
+    assert [(r.number, r.released) for r in releases] == \
+        [(22252, "2025-03-20"), (48232, "2018-06-27"), (10, "2014-02-20")]
+    assert releases[1].metadata_service == "World_Imagery_Metadata_2018_r08"
+    assert releases[0].tile_url.endswith("/MapServer/tile/22252/{z}/{y}/{x}")
+    assert parse_releases("") == [] and parse_releases("<html>Bad gateway</html>") == []
+
+
+def test_wayback_addresses():
+    """§ The hosts: the tile of a point, the metadata layer of a zoom, the relay's path is Esri's."""
+    from mapflow_next.core.wayback import metadata_layer, metadata_url, point_query, tile_of, tilemap_url
+    assert tile_of(-90, 45, 1) == (0, 0) and tile_of(10, -10, 1) == (1, 1)
+    assert [metadata_layer(z) for z in (23, 19, 17, 10, 5)] == [0, 4, 6, 13, 13]
+    release = _releases()[0]
+    assert metadata_url("https://app.mapflow.ai/api/wayback-metadata/", release, 17) == \
+        "https://app.mapflow.ai/api/wayback-metadata/World_Imagery_Metadata_2025_r09/MapServer/6/query"
+    assert tilemap_url("wayback-a", 95, 17, 1, 2).startswith("https://wayback-a.maptiles.arcgis.com/")
+    assert point_query(37.5, 55.7)["geometry"] == '{"spatialReference":{"wkid":4326},"x":37.5,"y":55.7}'
+    assert Config("production", "x").wayback_relay_url == "https://app.mapflow.ai/api/wayback-metadata"
+    assert Config("production", "x", domain="mapflow.ru").wayback_relay_url == \
+        "https://app.mapflow.ru/api/wayback-metadata"
+
+
+def test_wayback_chain_follows_the_changes_of_the_tile():
+    """§ Finding the images, 2: `select` names the release where the tile last changed, the chain goes on from the
+    one older; one tile size is one image, the oldest release of it is kept; no tile ends the chain."""
+    from mapflow_next.core.wayback import Chain
+    chain = Chain(_releases())
+    assert chain.asking.number == 95
+    assert chain.answered({"data": [1], "select": [94], "size": [700]}).number == 94
+    assert chain.asking.number == 93
+    assert chain.answered({"data": [1], "select": [93], "size": [500]}).number == 93
+    assert chain.answered({"data": [1], "select": [92], "size": [500]}).number == 92   # the same image, older
+    assert [r.number for r in chain.found] == [94, 92]
+    assert chain.answered({"data": [0]}) is None and chain.ended and not chain.failed_all
+    assert chain.asking is None
+
+
+def test_wayback_chain_skips_a_silent_release_and_gives_up_on_a_silent_esri():
+    """§ Finding the images, 2: a release that never answers is skipped; two in a row with nothing heard from Esri
+    is Esri unavailable, not "no images"."""
+    from mapflow_next.core.wayback import Chain
+    chain = Chain(_releases())
+    chain.failed(heard=False)
+    assert chain.asking.number == 94 and not chain.ended
+    chain.failed(heard=False)
+    assert chain.ended and chain.unavailable and chain.failed_all
+    heard = Chain(_releases())
+    heard.failed(heard=True)                    # Esri answered, with an error: it is there
+    heard.failed(heard=False)
+    assert not heard.ended and heard.asking.number == 93
+    heard.answered({"data": [1], "select": [93]})
+    for _ in range(2):
+        heard.failed(heard=False)
+    assert heard.ended and not heard.unavailable and not heard.failed_all
+
+
+def test_wayback_images_one_per_date_with_the_less_detail_mark():
+    """§ Finding the images, 3–4 and 7: releases of one date are one image, the newest; an image the model's zoom
+    lacks goes on the search zoom, marked; while the model's zoom is unknown nothing is marked."""
+    from mapflow_next.core.wayback import Capture, images_of
+    found = _releases()[:4]                     # 95, 94, 93, 92
+    captures = {95: Capture("2025-03-20", 0.3, "Maxar"), 94: Capture("2025-03-20", 0.3, "Maxar"),
+                93: Capture("2018-05-01", 0.5, "Vivid"), 92: None}
+    images = images_of(found, captures, {95, 94}, 19, 17)
+    assert [(i.release, i.captured, i.zoom, i.less_detail) for i in images] == \
+        [(95, "2025-03-20", 19, False), (93, "2018-05-01", 17, True)]
+    assert not any(i.less_detail for i in images_of(found, captures, None, 19, 17))
+    # Only the older release of a date is on the model's zoom: that one goes, on that zoom
+    older_only = images_of(found, captures, {94}, 19, 17)
+    assert (older_only[0].release, older_only[0].zoom, older_only[0].less_detail) == (94, 19, False)
+
+
+def test_wayback_zoom_of_a_model():
+    """§ Zoom: the recommended max zoom, else 18, within the required range; the search zoom is at most 17."""
+    from mapflow_next.core.wayback import model_zoom, search_zoom
+
+    def xyz(**rules):
+        return {"sources": {"xyz": rules}}
+    assert model_zoom(xyz(recommended={"min_zoom": 18, "max_zoom": 19})) == 19
+    assert model_zoom(None) == 18 and model_zoom({}) == 18
+    assert model_zoom(xyz(required={"min_zoom": 14, "max_zoom": 15})) == 15        # General change detection 14zoom
+    assert model_zoom(xyz(required={"min_zoom": 19, "max_zoom": 21})) == 19        # Aero
+    assert [search_zoom(z) for z in (15, 17, 19)] == [15, 17, 17]
+
+
+def test_wayback_one_place():
+    """§ One place: a part more than 10 km from the search point is another place (Moscow and Munich, 22 Dec)."""
+    from mapflow_next.core.wayback import far_parts
+    moscow, munich = (37.64, 55.70, 37.66, 55.71), (11.57, 48.13, 11.59, 48.14)
+    assert far_parts(37.65, 55.705, [moscow]) is None
+    place, km = far_parts(37.65, 55.705, [munich, moscow])
+    assert place == 1 and 1900 < km < 2000
+    near = (37.69, 55.70, 37.70, 55.71)                 # ~2.6 km east
+    assert far_parts(37.65, 55.705, [moscow, near]) is None
+    assert far_parts(37.65, 55.705, [moscow, (37.84, 55.70, 37.85, 55.71)])[1] == 12
+
+
+def test_wayback_dates_sent_with_the_run():
+    """§ The date sent with the run: the earliest date for the older image, the latest for the newer; one image only
+    with one date; a touch of the edge is no date."""
+    from mapflow_next.core.wayback import AreaDate, area_dates, pair_dates, single_date
+    dates = area_dates([("2013-10-14", 30.0), ("2012-08-01", 69.95), ("2013-10-14", 0.0), ("2011-01-01", 0.05)], 100)
+    assert [(d.date, round(d.share, 4)) for d in dates] == \
+        [("2011-01-01", 0.0005), ("2012-08-01", 0.6995), ("2013-10-14", 0.3)]
+    newer = [AreaDate("2025-03-20", 0.6), AreaDate("2025-04-02", 0.4)]
+    assert pair_dates(dates, newer) == ("2012-08-01", "2025-04-02")
+    assert pair_dates(None, []) == (None, None)
+    assert single_date(newer) is None and single_date([AreaDate("2025-03-20", 1.0)]) == "2025-03-20"
+    assert single_date(dates[:1] + [AreaDate("2024-01-01", 1.0)]) == "2024-01-01"
+    assert area_dates([("2020-01-01", 5.0)], 0) == [AreaDate("2020-01-01", 0.0)]
+
+
+def test_wayback_default_choice_and_one_zoom():
+    """§ Change detection: the newest image and the oldest in full detail; both go on the lower zoom. § One image:
+    the newest in full detail."""
+    from mapflow_next.core.wayback import WaybackImage, default_pair, default_single, same_zoom, source_params
+
+    def image(release, day, less=False):
+        return WaybackImage(release, day, 0.3, "Maxar", 17 if less else 19, less)
+    images = [image(1, "2025-03-20"), image(2, "2011-01-01", less=True), image(3, "2013-10-14"),
+              image(4, "2018-06-01")]
+    older, newer = default_pair(images)
+    assert (older.release, newer.release) == (3, 1)
+    assert default_pair(images[:1]) is None and default_single([]) is None
+    assert default_pair([image(1, "2025-03-20"), image(2, "2011-01-01", less=True)])[0].release == 2
+    assert default_single([image(5, "2026-01-01", less=True), image(1, "2025-03-20")]).release == 1
+    assert [i.zoom for i in same_zoom([images[1], images[0]])] == [17, 17]
+    assert source_params(same_zoom([images[1], images[0]])[1], "2025-03-20") == {"imagerySearch": {
+        "dataProvider": "esri_wayback", "imageIds": ["1"], "zoom": 17, "acquisitionDate": "2025-03-20"}}
+    assert "acquisitionDate" not in source_params(images[0])["imagerySearch"]
+
+
+def test_wayback_metadata_answers():
+    """Esri's answers: the point's date, resolution and provider; Esri's own error; footprints with their holes;
+    dates before 1970."""
+    from mapflow_next.core.wayback import EsriError, capture_date, footprints, read_capture
+    capture = read_capture({"features": [{"attributes": {"SRC_DATE2": 1381708800000, "SAMP_RES": 0.5,
+                                                         "NICE_DESC": "Maxar"}}]})
+    assert (capture.date, capture.resolution, capture.provider) == ("2013-10-14", 0.5, "Maxar")
+    assert read_capture({"features": []}) is None and read_capture({"features": [{"attributes": {}}]}) is None
+    with pytest.raises(EsriError):
+        read_capture({"error": {"code": 500, "message": "Unable to complete operation."}})
+    with pytest.raises(EsriError):
+        footprints("<html>")
+    clockwise = [[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]
+    found = footprints({"features": [{"attributes": {"SRC_DATE2": 0},
+                                      "geometry": {"rings": [clockwise, clockwise[::-1], [[0, 0], [1, 1]]]}}]})
+    assert found == [("1970-01-01", [(clockwise, True), (clockwise[::-1], False)])]
+    assert capture_date(-86400000) == "1969-12-31"
+
+
+def test_wayback_shares_of_the_area():
+    """§ The date sent with the run: each date's share of the area, holes taken out."""
+    from mapflow_next.qgis_bridge.wayback import date_shares, part_bboxes, search_point
+    area = {"type": "Polygon", "coordinates": [[[0, 0], [0.01, 0], [0.01, 0.01], [0, 0.01], [0, 0]]]}
+    left = [[-1, -1], [-1, 1], [0.005, 1], [0.005, -1], [-1, -1]]          # clockwise: an outer ring
+    hole = [[0.001, 0.001], [0.002, 0.001], [0.002, 0.002], [0.001, 0.002], [0.001, 0.001]]
+    whole = [[-1, -1], [-1, 1], [1, 1], [1, -1], [-1, -1]]
+    answer = {"features": [{"attributes": {"SRC_DATE2": 1381708800000}, "geometry": {"rings": [left, hole]}},
+                           {"attributes": {"SRC_DATE2": 1742428800000}, "geometry": {"rings": [whole]}}]}
+    shares = date_shares(answer, area)
+    assert [d.date for d in shares] == ["2013-10-14", "2025-03-20"]
+    assert abs(shares[0].share - 0.49) < 0.005 and abs(shares[1].share - 1) < 0.001
+    lon, lat = search_point(area)
+    assert 0 < lon < 0.01 and 0 < lat < 0.01
+    two = {"type": "MultiPolygon", "coordinates": [area["coordinates"], [[[1, 1], [1.1, 1], [1.1, 1.1], [1, 1]]]]}
+    assert len(part_bboxes(two)) == 2
+
+
+class _WaybackApi:
+    """Records each request and answers when the test says so; an abort drops it, as Http's does."""
+
+    def __init__(self):
+        self.calls, self.aborted, self._ids = [], [], 0
+
+    def _call(self, kind, args, done, failed):
+        self._ids += 1
+        self.calls.append({"id": self._ids, "kind": kind, "args": args, "done": done, "failed": failed})
+        return self._ids
+
+    def releases(self, done, failed):
+        return self._call("releases", (), done, failed)
+
+    def tilemap(self, attempt, release, zoom, row, column, done, failed):
+        return self._call("tilemap", (attempt, release, zoom), done, failed)
+
+    def capture(self, release, zoom, longitude, latitude, done, failed):
+        return self._call("capture", (release.number, zoom), done, failed)
+
+    def area_captures(self, release, zoom, rings, done, failed):
+        return self._call("area", (release.number, zoom), done, failed)
+
+    def abort(self, request_id):
+        self.aborted.append(request_id)
+        self.calls = [c for c in self.calls if c["id"] != request_id]
+
+    def take(self, kind, **match):
+        call = next(c for c in self.calls if c["kind"] == kind and all(
+            c["args"][{"attempt": 0, "release": 1, "zoom": 2}[k] if kind == "tilemap" else
+                      {"release": 0, "zoom": 1}[k]] == v for k, v in match.items()))
+        self.calls.remove(call)
+        return call
+
+    def pending(self, kind):
+        return [c for c in self.calls if c["kind"] == kind]
+
+
+def _timeout(status=None):
+    from mapflow_next.api.http import ApiError
+    return ApiError("timeout" if status is None else "server", "no", status)
+
+
+def _wayback(zoom=19):
+    from mapflow_next.services.wayback import Wayback
+    api = _WaybackApi()
+    wayback = Wayback(api)
+    clock = [1000.0]
+    wayback.now = lambda: clock[0]
+    wayback.search(37.65, 55.705, zoom)
+    api.take("releases")["done"](_releases())
+    return wayback, api, clock
+
+
+def _capture(day):
+    from mapflow_next.core.wayback import capture_date
+    from datetime import date
+    ms = (date.fromisoformat(day) - date(1970, 1, 1)).days * 86400000
+    assert capture_date(ms) == day
+    return {"features": [{"attributes": {"SRC_DATE2": ms, "SAMP_RES": 0.3, "NICE_DESC": "Maxar"}}]}
+
+
+def test_wayback_search_finds_dated_images_on_two_zooms():
+    """§ Finding the images: two chains for a z19 model, a date asked as soon as its release is found, the less
+    detail mark once the z19 chain has ended, and the search over once the dates are in."""
+    wayback, api, clock = _wayback(19)
+    assert sorted(c["args"][2] for c in api.pending("tilemap")) == [17, 19]
+    assert wayback.searching and wayback.images == []
+    api.take("tilemap", zoom=17)["done"]({"data": [1], "select": [94], "size": [700]})
+    assert [c["args"] for c in api.pending("capture")] == [(94, 17)]           # before the chain ends
+    api.take("tilemap", zoom=17, release=93)["done"]({"data": [1], "select": [92], "size": [300]})
+    api.take("tilemap", zoom=17, release=91)["done"]({"data": [0]})
+    api.take("tilemap", zoom=19, release=95)["done"]({"data": [1], "select": [94]})
+    api.take("tilemap", zoom=19, release=93)["done"]({"data": [0]})
+    api.take("capture", release=94)["done"](_capture("2025-03-20"))
+    assert [(i.release, i.less_detail) for i in wayback.images] == [(94, False)]
+    assert wayback.searching                                                    # 92's date is still coming
+    api.take("capture", release=92)["done"](_capture("2013-10-14"))
+    assert [(i.release, i.zoom, i.less_detail) for i in wayback.images] == [(94, 19, False), (92, 17, True)]
+    assert not wayback.searching and wayback.error == ""
+
+
+def test_wayback_search_ends_after_a_quiet_wait_and_late_dates_still_come():
+    """§ Finding the images, 5: 15 s without an answer from Esri and the search is over; a date that comes later
+    still adds its image."""
+    wayback, api, clock = _wayback(17)
+    api.take("tilemap")["done"]({"data": [1], "select": [95], "size": [1]})
+    api.take("tilemap")["done"]({"data": [1], "select": [94], "size": [2]})
+    api.take("tilemap")["done"]({"data": [0]})
+    api.take("capture", release=95)["done"](_capture("2025-03-20"))
+    assert wayback.searching
+    clock[0] += 16
+    assert not wayback.searching and len(wayback.images) == 1
+    api.take("capture", release=94)["done"](_capture("2024-01-02"))
+    assert [i.captured for i in wayback.images] == ["2025-03-20", "2024-01-02"]
+
+
+def test_wayback_tilemap_tries_the_other_hosts_and_esri_silence_is_an_error():
+    """§ Finding the images, 2: 3 tries on the 3 hosts per release; two silent releases and Esri is not answering,
+    with Try again that starts over."""
+    from mapflow_next.services.wayback import UNAVAILABLE
+    wayback, api, clock = _wayback(17)
+    for release in (95, 94):
+        for attempt in range(3):
+            api.take("tilemap", release=release, attempt=attempt)["failed"](_timeout())
+    assert wayback.error == UNAVAILABLE and not wayback.searching and not api.pending("tilemap")
+    wayback.retry()
+    assert wayback.error == "" and api.take("tilemap", release=95, attempt=0)
+
+
+def test_wayback_chain_skips_a_release_that_failed_with_an_answer():
+    wayback, api, clock = _wayback(17)
+    for attempt in range(3):
+        api.take("tilemap", release=95, attempt=attempt)["failed"](_timeout(status=502))
+    api.take("tilemap", release=94)["done"]({"data": [1], "select": [94]})
+    assert wayback.error == "" and api.pending("capture")
+
+
+def test_wayback_release_list_failure_and_retry():
+    """§ Finding the images, 6: the release list has 3 tries, then the error; Try again asks again."""
+    from mapflow_next.services.wayback import UNAVAILABLE, Wayback
+    api = _WaybackApi()
+    wayback = Wayback(api)
+    wayback.search(37.65, 55.705, 18)
+    for _ in range(3):
+        api.take("releases")["failed"](_timeout())
+    assert wayback.error == UNAVAILABLE and not api.pending("releases")
+    wayback.retry()
+    api.take("releases")["done"](_releases())
+    assert wayback.error == "" and len(api.pending("tilemap")) == 2
+
+
+def test_wayback_metadata_queue_six_at_a_time_and_the_run_date_first():
+    """§ Finding the images, 4 and § The date sent with the run: at most 6 metadata queries at a time; the area's
+    dates, which Run waits for, go ahead of the queue; a failed one is tried twice more in its slot."""
+    from mapflow_next.core.wayback import Release
+    releases = [Release(100 - i, f"2025-01-{i + 1:02d}", f"S{i}") for i in range(9)]
+    from mapflow_next.services.wayback import Wayback
+    api = _WaybackApi()
+    wayback = Wayback(api)
+    wayback.search(37.65, 55.705, 17)
+    api.take("releases")["done"](releases)
+    for i in range(8):
+        api.take("tilemap")["done"]({"data": [1], "select": [100 - i], "size": [i + 1]})
+    assert len(api.pending("capture")) == 6
+    area = {"type": "Polygon", "coordinates": [[[37.6, 55.7], [37.7, 55.7], [37.7, 55.8], [37.6, 55.7]]]}
+    wayback.ask_area_dates(100, 17, area)
+    assert wayback.area_dates_pending(100, 17, area) and not api.pending("area")
+    api.take("capture", release=100)["done"](_capture("2025-01-01"))
+    assert len(api.pending("area")) == 1 and len(api.pending("capture")) == 5          # the area went first
+    for _ in range(2):
+        api.take("area")["failed"](_timeout())
+    assert len(api.pending("area")) == 1                                                # the third try
+    api.take("area")["done"]({"features": [{"attributes": {"SRC_DATE2": 0},
+                                            "geometry": {"rings": [[[30, 50], [30, 60], [40, 60], [40, 50],
+                                                                    [30, 50]]]}}]})
+    assert [d.date for d in wayback.area_dates(100, 17, area)] == ["1970-01-01"]
+    assert not wayback.area_dates_pending(100, 17, area)
+    assert len(api.pending("capture")) == 6                                             # the 7th went on
+
+
+def test_wayback_area_dates_failure_and_retry():
+    wayback, api, clock = _wayback(17)
+    area = {"type": "Polygon", "coordinates": [[[37.6, 55.7], [37.7, 55.7], [37.7, 55.8], [37.6, 55.7]]]}
+    wayback.ask_area_dates(95, 17, area)
+    for _ in range(3):
+        api.take("area")["failed"](_timeout())
+    assert wayback.area_dates_failed(95, 17, area) and wayback.area_dates(95, 17, area) is None
+    wayback.retry_area_dates()
+    assert wayback.area_dates_pending(95, 17, area) and not wayback.area_dates_failed(95, 17, area)
+    wayback.ask_area_dates(12345, 17, area)                     # a release Esri does not list
+    assert wayback.area_dates_failed(12345, 17, area)
+
+
+def test_wayback_new_point_stops_the_old_chains_and_stop_ends_everything():
+    wayback, api, clock = _wayback(19)
+    old = [c["id"] for c in api.pending("tilemap")]
+    wayback.search(11.58, 48.135, 19)
+    assert sorted(api.aborted) == sorted(old) and len(api.pending("tilemap")) == 2
+    wayback.search(11.58, 48.135, 19)                           # the same search: nothing new
+    assert len(api.pending("tilemap")) == 2
+    wayback.stop()
+    assert not api.calls
+
+
+# ---------- Esri Wayback in the run form (spec/002_G § The source, § One image, § Change detection) ----------
+
+def _wayback_choice(release, captured, zoom=18, date=None, less_detail=False):
+    from mapflow_next.core.wayback import WaybackImage
+    return ImageryChoice.from_wayback(WaybackImage(release, captured, 0.3, "Maxar", zoom, less_detail), date)
+
+
+def test_wayback_choice_sends_one_release_by_imagery_search():
+    choice = _wayback_choice(48232, "2013-10-14", zoom=17, date="2013-10-12")
+    assert choice.source_params() == {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["48232"],
+                                                        "zoom": 17, "acquisitionDate": "2013-10-12"}}
+    assert "acquisitionDate" not in _wayback_choice(48232, "2013-10-14").source_params()["imagerySearch"]
+    assert choice.price_per_km2 == 0.0 and choice.source_name == "Esri Wayback"
+    assert choice.label == "Esri Wayback · 14 Oct 2013 · zoom 17" and choice.allowed_with_several_sources
+    # the date sent changes no price: the cost is not asked again for it
+    assert choice.identity == _wayback_choice(48232, "2013-10-14", zoom=17).identity
+    assert choice.identity != _wayback_choice(48233, "2013-10-14", zoom=17).identity
+    from mapflow_next.core.draft import processing_meta
+    assert processing_meta(choice)["source"] == "esri wayback"
+    empty = ImageryChoice.from_wayback(None)
+    assert empty.kind == "wayback" and empty.wayback is None
+    with pytest.raises(ValueError):
+        empty.source_params()
+
+
+def test_wayback_one_image_waits_for_a_date():
+    project, status = Project.from_api(PROJECT), UserStatus.from_api(STATUS)
+    draft = _source_draft(1)
+    draft.imagery = ImageryChoice.from_wayback(None)
+    assert [i.text for i in draft.issues(project, status) if i.field == "imagery"] == ["Choose a date of Esri Wayback."]
+    draft.imagery = _wayback_choice(48232, "2013-10-14")
+    assert [i for i in draft.issues(project, status) if i.field == "imagery"] == []
+    assert draft.payload("project-1")["params"]["sourceParams"]["imagerySearch"]["imageIds"] == ["48232"]
+    assert draft.estimate().imagery_price == 0.0
+
+
+def test_wayback_pair_goes_older_first_on_one_zoom():
+    from mapflow_next.core.draft import ordered_pair
+    newer = _wayback_choice(10, "2024-05-01", zoom=19, date="2024-05-03")
+    older = _wayback_choice(48232, "2013-10-14", zoom=17, date="2013-10-12", less_detail=True)
+    first, second = ordered_pair(newer, older)
+    assert (first.wayback.release, second.wayback.release) == (48232, 10)
+    assert first.zoom == second.zoom == 17 and first.wayback.zoom == second.wayback.zoom == 17
+    assert (first.acquisition_date, second.acquisition_date) == ("2013-10-12", "2024-05-03")
+    draft = _source_draft(2)
+    draft.imagery, draft.extra_imagery = first, [second]
+    sources = draft.payload("project-1")["params"]["sources"]
+    assert [s["imagerySearch"]["imageIds"] for s in sources] == [["48232"], ["10"]]
+    assert {s["imagerySearch"]["zoom"] for s in sources} == {17}
+
+
+def test_wayback_day_text():
+    from mapflow_next.core.wayback import day_text
+    assert day_text("2013-10-04") == "4 Oct 2013" and day_text("") == "" and day_text(None) == ""
+    assert day_text("not a date") == ""
+
+
+def test_wayback_model_zoom_on_the_model():
+    model = Model.from_api(dict(BUILDINGS, requirements={"sources": {"xyz": {"required": {"min_zoom": 14,
+                                                                                          "max_zoom": 15}}}}))
+    assert model.wayback_zoom == 15 and Model.from_api(BUILDINGS).wayback_zoom == 18
+
+
+def test_wayback_processing_card_names_the_image_by_its_date():
+    """§ The processing card: "14 Oct 2013 · Esri Wayback, zoom 19", for one image and for each of two."""
+    from mapflow_next.core.models import SourceInfo
+    from mapflow_next.ui.processings_page import source_info_text, source_lines
+    params = {"sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["48232"], "zoom": 19,
+                                                 "acquisitionDate": "2013-10-14"}}}
+    info = SourceInfo.from_params(params)
+    assert info.is_wayback and source_info_text(info, {}, {}) == "14 Oct 2013 · Esri Wayback, zoom 19"
+    undated = SourceInfo.from_params({"sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback",
+                                                                         "imageIds": ["1"], "zoom": 17}}})
+    assert source_info_text(undated, {}, {}) == "Esri Wayback, zoom 17"
+    assert not SourceInfo.from_params({"sourceParams": {"imagerySearch": {"dataProvider": "maxar",
+                                                                          "imageIds": ["x"]}}}).is_wayback
+    data = processing_json("cd", "OK", 100)
+    data["sources"] = [
+        {"index": index, "label": f"image{index + 1}", "sourceParams": {"imagerySearch": {
+            "dataProvider": "esri_wayback", "imageIds": [release], "zoom": 17, "acquisitionDate": day}}}
+        for index, (release, day) in enumerate((("48232", "2013-10-14"), ("10", "2024-05-03")))]
+    processing = Processing.from_api(data)
+    assert processing.is_multi_source
+    assert source_lines(processing, {}, {}) == ["14 Oct 2013 · Esri Wayback, zoom 17",
+                                                "3 May 2024 · Esri Wayback, zoom 17"]
+
+
+def test_wayback_found_images_without_any_date_is_an_error_not_none():
+    """§ Errors: Esri finds images but sends none of their dates: a message with Try again, not "no images"."""
+    from mapflow_next.services.wayback import NO_DATES
+    from mapflow_next.config import WAYBACK_METADATA_RETRIES
+    wayback, api, _clock = _wayback(17)
+    api.take("tilemap")["done"]({"data": [1], "select": [95], "size": [1]})
+    api.take("tilemap")["done"]({"data": [0]})
+    for _ in range(WAYBACK_METADATA_RETRIES + 1):
+        api.take("capture", release=95)["failed"](_timeout())
+    assert wayback.images == [] and not wayback.searching and wayback.error == NO_DATES
+    wayback.retry()
+    assert wayback.error == "" and api.pending("capture")
+
+
+# ---------- the timeline of Esri Wayback's dates (spec/002_G § Change detection) ----------
+
+TIMELINE_DAYS = ["2025-03-20", "2013-10-14", "2019-06-30", "2019-07-04"]
+
+
+def test_timeline_scale_is_whole_years_and_goes_both_ways():
+    from datetime import date
+    from mapflow_next.core.timeline import day_number, scale_of
+    scale = scale_of(TIMELINE_DAYS)
+    assert (scale.first_year, scale.end_year) == (2013, 2026)
+    assert scale.share(date(2013, 1, 1).toordinal()) == 0 and scale.share(date(2026, 1, 1).toordinal()) == 1
+    for day in TIMELINE_DAYS:
+        assert round(scale.number_at(scale.share(day_number(day)))) == day_number(day)
+    assert scale.share(0) == 0 and scale.number_at(2) == date(2026, 1, 1).toordinal()     # off the ends: the end
+    one = scale_of(["2020-02-29"])                                  # one date, or one year, still has a scale
+    assert (one.first_year, one.end_year) == (2020, 2021)
+    empty = scale_of([""], today=date(2026, 12, 30))                # an image of Run again without a date
+    assert (empty.first_year, empty.end_year) == (2014, 2027)
+
+
+@pytest.mark.parametrize("width, step", [(900, 1), (400, 2), (160, 5), (20, 20)])
+def test_timeline_year_labels_have_room(width, step):
+    from mapflow_next.core.timeline import MAX_YEARS, scale_of
+    years = scale_of(["2013-01-01", "2026-01-01"]).years(width, 40)
+    assert [year for year, _ in years] == list(range(2013, 2027, step)) and len(years) <= MAX_YEARS
+    xs = [share * width for _, share in years]
+    assert all(b - a >= 39 for a, b in zip(xs, xs[1:]))
+
+
+def test_timeline_year_labels_are_not_more_than_the_most():
+    from mapflow_next.core.timeline import MAX_YEARS, scale_of
+    assert len(scale_of(["1999-01-01", "2026-01-01"]).years(5000, 10)) <= MAX_YEARS
+
+
+def test_timeline_labels_of_the_chosen_dates_always_fit():
+    from mapflow_next.core.timeline import fit_labels
+    crowded = [(100, 60, False), (102, 60, True), (104, 60, False), (106, 60, True), (300, 60, False)]
+    placed = fit_labels(crowded, 400)
+    assert {1, 3} <= set(placed) and placed[1][0] != placed[3][0]       # one above the line, one below
+    assert 4 in placed and 0 not in placed and 2 not in placed          # no room: left out
+    edges = fit_labels([(0, 60, True), (400, 60, True)], 400)
+    assert edges[0][1] == 0 and edges[1][1] == 340                      # kept inside the scale
+
+
+def test_timeline_click_replaces_the_nearer_date_and_never_clears_one():
+    from mapflow_next.core.timeline import after_click
+    pair = ("2013-10-14", "2025-03-20")
+    assert after_click(pair, "2015-01-01") == ("2015-01-01", "2025-03-20")
+    assert after_click(pair, "2024-01-01") == ("2013-10-14", "2024-01-01")
+    assert after_click(pair, "2010-01-01") == ("2010-01-01", "2025-03-20")
+    assert after_click(pair, "2026-01-01") == ("2013-10-14", "2026-01-01")
+    assert after_click(("2020-01-01", "2020-01-05"), "2020-01-03") == ("2020-01-01", "2020-01-03")   # a tie
+    assert after_click(pair, pair[0]) is None and after_click(pair, pair[1]) is None
+    assert after_click((), "2019-06-30") == ("2019-06-30",) and after_click(("2019-06-30",), "2019-06-30") is None
+    assert after_click(("2019-06-30",), "2013-10-14") == ("2013-10-14", "2019-06-30")
+
+
+def test_timeline_dragged_date_snaps_and_never_reaches_the_other():
+    from mapflow_next.core.timeline import NEWER, OLDER, day_number, nearest
+    assert nearest(TIMELINE_DAYS, day_number("2019-07-03"), OLDER, "2025-03-20") == "2019-07-04"
+    assert nearest(TIMELINE_DAYS, day_number("2026-01-01"), OLDER, "2025-03-20") == "2019-07-04"
+    assert nearest(TIMELINE_DAYS, day_number("2010-01-01"), NEWER, "2013-10-14") == "2019-06-30"
+    assert nearest(["2013-10-14"], 0, NEWER, "2013-10-14") is None
+
+
+def test_timeline_steps_one_date_and_stop_at_the_other():
+    from mapflow_next.core.timeline import NEWER, OLDER, neighbour
+    assert neighbour(TIMELINE_DAYS, "2013-10-14", 1, OLDER, "2025-03-20") == "2019-06-30"
+    assert neighbour(TIMELINE_DAYS, "2013-10-14", -1, OLDER, "2025-03-20") is None
+    assert neighbour(TIMELINE_DAYS, "2019-07-04", 1, OLDER, "2025-03-20") is None
+    assert neighbour(TIMELINE_DAYS, "2025-03-20", -1, NEWER, "2019-06-30") == "2019-07-04"
+    assert neighbour(TIMELINE_DAYS, "2019-07-04", -1, NEWER, "2019-06-30") is None
+
+
+def test_timeline_fills_the_other_date_with_the_default_but_never_the_same():
+    from mapflow_next.core.timeline import NEWER, OLDER, partner
+    from mapflow_next.core.wayback import WaybackImage
+    images = [WaybackImage(i, day, 0.3, "Maxar", 17, day < "2014") for i, day in enumerate(TIMELINE_DAYS)]
+    assert partner(images, "2013-10-14", NEWER).captured == "2025-03-20"
+    assert partner(images, "2025-03-20", NEWER).captured == "2019-06-30"        # the oldest in full detail
+    assert partner(images, "2019-06-30", OLDER).captured == "2025-03-20"
+    assert partner(images[:1], "2025-03-20", OLDER) is None

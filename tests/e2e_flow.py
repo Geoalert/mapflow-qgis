@@ -3,6 +3,7 @@ results on the map, plus imagery search, the gallery and sign-out. Saves screens
 
     python3 -m tests.e2e_flow [screenshot-folder]
 """
+import gc
 import json
 import os
 import sys
@@ -20,8 +21,9 @@ from .qgis_env import FakeIface, start_qgis, wait_until
 
 APP = start_qgis()
 
-from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer, QUrl, pyqtSlot  # noqa: E402
-from qgis.PyQt.QtGui import QDesktopServices, QPainter  # noqa: E402
+from qgis.PyQt.QtCore import (QCoreApplication, QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, QUrl,  # noqa: E402
+                              pyqtSlot)
+from qgis.PyQt.QtGui import QDesktopServices, QMouseEvent, QPainter  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QAction, QSlider, QToolBar, QToolButton  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QPalette  # noqa: E402
@@ -870,6 +872,422 @@ def check_search_presets_and_types(page, plugin, state):
     check(wait_until(lambda: page.search_button.isEnabled() and len(service.results) == 2, 5)
           and not page.search_message.isVisible() and not page.search_message.action.isVisible(),
           "TOO LARGE: the next search clears the message and its button")
+
+
+def plain_image(folder, name, color, box=(37.59, 55.74, 37.62, 55.76)):
+    """A GeoTIFF of one colour with a darker grid, in the place of a processing's imagery tiles."""
+    import numpy
+    from osgeo import gdal, osr
+    west, south, east, north = box
+    path = str(Path(folder) / f"{name}.tif")
+    data = gdal.GetDriverByName("GTiff").Create(path, 300, 200, 3, gdal.GDT_Byte)
+    data.SetGeoTransform((west, (east - west) / 300, 0, north, 0, -(north - south) / 200))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    data.SetProjection(srs.ExportToWkt())
+    for band, value in enumerate(color, 1):
+        pixels = numpy.full((200, 300), value, dtype=numpy.uint8)
+        pixels[::25, :] = pixels[:, ::25] = value // 2
+        data.GetRasterBand(band).WriteArray(pixels)
+        data.GetRasterBand(band).SetColorInterpretation(gdal.GCI_RedBand + band - 1)
+    data = None
+    return path
+
+
+def check_wayback_timeline(iface, plugin, esri, chosen, wayback_layers):
+    """The timeline over the map and ‹ › on the split map (spec/002_G § Change detection › The timeline). Starts
+    with 2013-10-14 and 2019-06-30 chosen, of three dates; ends with one map."""
+    controller, content, canvas = plugin.controller, plugin.dock.content, iface.canvas
+    run, strip, compare = content.run, controller.timeline, controller.compare
+    from qgis.gui import QgsLayerTreeMapCanvasBridge
+    bridge = QgsLayerTreeMapCanvasBridge(QgsProject.instance().layerTreeRoot(), canvas)     # as QGIS itself has
+    saved_size = iface.window.size()
+    iface.window.show()
+    iface.window.resize(1300, 800)
+    wait_until(lambda: strip.isVisible(), 3)
+
+    def at(day):
+        return QPoint(round(strip.x_of(day)), 70)
+
+    def press(day):
+        QTest.mouseClick(strip, Qt.MouseButton.LeftButton, pos=at(day))
+
+    def drag(start, end, release=True):
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=start)
+        for step in range(1, 5):
+            point = start + (end - start) * step / 4
+            APP.sendEvent(strip, QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(strip.mapToGlobal(point)),
+                                             Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                                             Qt.KeyboardModifier.NoModifier))
+        if release:
+            QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=end)
+
+    def combos():
+        return [combo.currentData() for combo in run.wayback_combos]
+
+    def areas():
+        return [a[1] for a in esri.asked if a[0] == "area"]
+
+    check(strip.isVisible() and sorted(d.key for d in strip.view.dates) == ["2013-10-14", "2019-06-30", "2025-03-20"]
+          and strip.view.picked == ("2013-10-14", "2019-06-30") and strip.view.status == ""
+          and not run.wayback_timeline.isVisibleTo(run),
+          "TIMELINE: the strip over the map shows the dates of the drop-downs and the chosen two "
+          f"({strip.view.picked})")
+    check(strip.geometry().bottom() < canvas.height() and strip.x() >= 0
+          and strip.geometry().right() <= canvas.width(), f"…at the bottom of the map ({strip.geometry()})")
+    check(any("0.3 m · Maxar" in d.tip for d in strip.view.dates), "…each date with its resolution and provider")
+    extent = canvas.extent()
+    press("2025-03-20")
+    check(chosen() == ["2013-10-14", "2025-03-20"] == combos() and strip.view.picked == ("2013-10-14", "2025-03-20"),
+          f"TIMELINE: a click replaces the nearer date, here and in the drop-downs ({chosen()}, {combos()})")
+    press("2025-03-20")
+    check(chosen() == ["2013-10-14", "2025-03-20"], "…a click on a chosen date changes nothing")
+    drag(at("2025-03-20"), at("2019-06-30") + QPoint(9, 0), release=False)
+    check(chosen() == ["2013-10-14", "2025-03-20"] and strip._drag == (1, "2019-06-30"),
+          f"TIMELINE: while a date is dragged nothing is chosen yet ({chosen()}, {strip._drag})")
+    controller.refresh_run(keep_name=True)
+    check(strip._later is not None and strip._drag is not None, "…and what arrives meanwhile waits for the release")
+    QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=at("2019-06-30"))
+    check(chosen() == ["2013-10-14", "2019-06-30"] and strip.view.picked == ("2013-10-14", "2019-06-30"),
+          f"…on release it snaps to the nearest date ({chosen()})")
+    drag(at("2013-10-14"), at("2025-03-20"))
+    check(chosen() == ["2013-10-14", "2019-06-30"], f"…and it can't pass the other date ({chosen()})")
+    strip.setFocus()
+    strip._side = 1
+    QTest.keyClick(strip, Qt.Key.Key_Right)
+    check(chosen() == ["2013-10-14", "2025-03-20"], f"TIMELINE: the right arrow key moves a date later ({chosen()})")
+    strip._side = 0
+    QTest.keyClick(strip, Qt.Key.Key_Left)
+    check(chosen() == ["2013-10-14", "2025-03-20"], "…the left one stops at the first date")
+    check(canvas.extent() == extent, "…and the map under the strip has not moved")
+
+    # the dates over the area are asked for after the last of quick steps
+    controller.wayback._area_dates.clear()
+    before = len(areas())
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Right, Qt.Key.Key_Left):
+        QTest.keyClick(strip, key)
+    check(chosen() == ["2013-10-14", "2025-03-20"] and len(areas()) == before and not run.run_button.isEnabled(),
+          f"TIMELINE: quick steps ask Esri nothing yet, and Run waits ({areas()[before:]})")
+    check(wait_until(lambda: run.run_button.isEnabled(), 5) and sorted(areas()[before:]) == [90, 94],
+          f"…then only for the dates they end on ({areas()[before:]})")
+
+    # compare: the line stays, only the changed image is replaced
+    strip.compare_button.click()
+    check(wait_until(lambda: compare.is_shown and strip.compare_button.text() == "Stop comparing"
+                     and run.wayback_compare.text() == "Stop comparing", 4),
+          "TIMELINE: Compare on the strip splits the map, and both buttons stop it")
+    check(len(compare.steppers) == 2 and [[b.isEnabled() for b in pair] for pair in compare.steppers]
+          == [[False, True], [True, False]], "…the captions have ‹ ›, off where there is no other date")
+    compare.move_line(round(canvas.width() * 0.3))
+    older = compare.pair[0]
+    shot(iface.window, "21-wayback-timeline")
+    compare.steppers[1][0].click()
+    check(chosen() == ["2013-10-14", "2019-06-30"] == combos(),
+          f"SPLIT: ‹ on the newer caption takes the date before ({chosen()})")
+    check(wait_until(lambda: wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 30 Jun 2019"]
+                     and compare.is_shown, 5) and compare.pair[0] == older
+          and [c.text() for c in compare.captions] == ["14 Oct 2013", "30 Jun 2019"],
+          f"…its image is replaced and the older one stays ({wayback_layers()})")
+    check(abs(compare.share - 0.3) < 0.01, f"…and the line stays where it was ({compare.share:.2f})")
+    check(not compare.steppers[0][1].isEnabled() and compare.steppers[1][1].isEnabled(),
+          "…‹ › are on for the dates that are left")
+    compare.steppers[1][1].click()
+    wait_until(lambda: "Esri Wayback · 20 Mar 2025" in wayback_layers() and compare.is_shown, 5)
+    compare.steppers[0][1].click()
+    check(wait_until(lambda: wayback_layers() == ["Esri Wayback · 20 Mar 2025", "Esri Wayback · 30 Jun 2019"]
+                     and compare.is_shown, 5) and abs(compare.share - 0.3) < 0.01,
+          f"…the older image is replaced under the newer one ({wayback_layers()})")
+    press("2013-10-14")
+    wait_until(lambda: "Esri Wayback · 14 Oct 2013" in wayback_layers() and compare.is_shown, 5)
+    strip.compare_button.click()
+    check(wait_until(lambda: not compare.is_open and not wayback_layers(), 4), "…Stop comparing takes both off")
+
+    # hidden, and back
+    strip.hide_button.click()
+    check(not strip.isVisible() and run.wayback_timeline.isVisibleTo(run),
+          "TIMELINE: × hides the strip, and the form offers Show timeline")
+    run.wayback_timeline.click()
+    check(strip.isVisible() and not run.wayback_timeline.isVisibleTo(run), "…which brings it back")
+    content.go(1)
+    check(not strip.isVisible(), "…it is not over the map on another tab")
+    content.open_run()
+    check(strip.isVisible(), "…and is back with the run form")
+    plugin.dock.close()
+    check(not strip.isVisible(), "…it goes with the Mapflow panel")
+    plugin.dock.show()
+    check(wait_until(strip.isVisible, 2), "…and is back with it")
+    iface.window.resize(700, 800)
+    check(wait_until(lambda: canvas.width() < 480, 2) and not strip.isVisible() and run.wayback_combos[0].isEnabled(),
+          f"…a narrow map has no strip ({canvas.width()} px); the drop-downs stay")
+    iface.window.resize(1300, 800)
+    check(wait_until(strip.isVisible, 2), "…a wide one has")
+
+    # one date chosen while the search goes on: the other comes from the default rule, never the same
+    service = controller.wayback
+    hold = []
+    real_later, esri._later = esri._later, lambda done, answer: hold.append((done, answer)) or 10 ** 6 + len(hold)
+    controller.wayback_picks.clear()
+    service._chains.clear()
+    service._captures.clear()
+    service.retry()
+    check(wait_until(lambda: strip.view.status.startswith("Finding"), 3) and strip.isVisible() and not strip.view.dates
+          and strip.view.picked == (),
+          f"TIMELINE: searching with no dates yet, the strip says so ({strip.view.status!r})")
+
+    def answer_next():
+        done, answer = hold.pop(0)
+        done(answer)
+
+    for _ in range(12):
+        if strip.view.dates or not hold:
+            break
+        answer_next()
+        wait_until(lambda: False, 0.05)
+    check(strip.view.status == f"{len(strip.view.dates)} date so far",
+          f"…then the dates so far ({strip.view.status!r}, {[d.key for d in strip.view.dates]})")
+    press("2025-03-20")
+    check(strip.view.picked == ("2025-03-20",) and not run.run_button.isEnabled(),
+          f"…one can be chosen already ({strip.view.picked})")
+    esri._later = real_later
+    while hold:
+        answer_next()
+    check(wait_until(lambda: not service.searching and chosen() == ["2013-10-14", "2025-03-20"], 6),
+          f"…the other comes when the search is over ({chosen()})")
+    wait_until(lambda: run.run_button.isEnabled(), 5)
+    iface.window.resize(saved_size)
+    bridge.deleteLater()
+    QCoreApplication.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)
+    canvas.setLayers([])
+
+
+def check_split_map(iface, plugin):
+    """The results of change detection split the map: the older image left of a line, the newer one right of it, as
+    in Mapflow Web (spec/002_G § Change detection: any two sources, the older first)."""
+    from qgis.core import QgsRasterLayer
+    from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapToolPan
+    from mapflow_next.core.models import Processing
+    results, controller, canvas = plugin.services[4], plugin.controller, iface.canvas
+    layers, compare, project = results.layers, controller.compare, QgsProject.instance()
+    folder = tempfile.mkdtemp(prefix="mapflow-split-")
+    red, blue = (200, 60, 60), (60, 60, 200)
+    images = {"older": plain_image(folder, "older", red), "newer": plain_image(folder, "newer", blue)}
+    saved_tile_raster, saved_flags = layers.tile_raster, canvas.renderFlag()
+    bridge = QgsLayerTreeMapCanvasBridge(project.layerTreeRoot(), canvas)
+    iface.window.show()
+    # The layers of the checks before: a result's colour is random, and could pass for one of the images
+    others = [node for node in project.layerTreeRoot().findLayers() if node.itemVisibilityChecked()]
+    for node in others:
+        node.setItemVisibilityChecked(False)
+
+    def source(index, name, day):
+        return {"index": index, "label": f"image{index + 1}", "sourceType": "imagerySearch",
+                "rasterLayer": {"id": name, "tileUrl": name, "tileJsonUrl": ""},
+                "sourceParams": {"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": ["1"], "zoom": 17,
+                                                   "acquisitionDate": day}}}
+
+    def load(name, sources):
+        data = fixtures.processing_json(name, "OK", 100, name=f"Changes · {name}")
+        data["sources"] = sources
+        results.add_to_map(Processing.from_api(data))
+        return wait_until(lambda: name in results.in_map() and not results.is_busy(name), 10)
+
+    def drawn():
+        """Draw the map again and wait for both sides: a refresh starts late, so "not drawing" alone says nothing."""
+        refreshed = []
+        canvas.mapCanvasRefreshed.connect(lambda: refreshed.append(1))
+        canvas.refresh()
+        return wait_until(lambda: refreshed and not canvas.isDrawing() and compare._job is None, 15)
+
+    def side(x, y=None):
+        """Which image the map shows at a pixel: "older", "newer" or something else."""
+        color = canvas.grab().toImage().pixelColor(x, canvas.height() * 3 // 4 if y is None else y)
+        r, b = color.red(), color.blue()
+        return "older" if r > b * 2 else "newer" if b > r * 2 else color.name()
+
+    def texts():
+        return [caption.text() for caption in compare.captions if caption.isVisible()]
+
+    try:
+        layers.tile_raster = lambda url, name, *_: QgsRasterLayer(images[url], name, "gdal")
+        check(load("change-1", [source(1, "newer", "2026-03-01"), source(0, "older", "2013-10-14")])
+              and wait_until(lambda: compare.is_shown, 5), "SPLIT: the results of change detection split the map")
+        drawn()
+        middle, width = compare.line_x(), canvas.width()
+        check(middle == round(width / 2) and side(middle - 60) == "older" and side(middle + 60) == "newer",
+              f"…the older image is left of the line, the newer one right ({side(middle - 60)}, {side(middle + 60)})")
+        check(texts() == ["14 Oct 2013", "1 Mar 2026"], f"…each side is named by its capture date ({texts()})")
+        order = [layer.name() for layer in project.layerTreeRoot().layerOrder()
+                 if layer.customProperty("mapflow_next/processing_id") == "change-1"]
+        check(len(order) == 3 and order[1].endswith("· 1 Mar 2026") and order[2].endswith("· 14 Oct 2013"),
+              f"…the results are over both images, the newer one over the older ({order})")
+        shot(iface.window, "20-split-map")
+
+        # the results are drawn on both sides
+        polygon = layers.compared_layers("change-1")
+        vector = next(layer for layer in layers.layers_for("change-1") if layer not in polygon)
+        from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
+        vector.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "#00ff00",
+                                                                               "outline_color": "#00ff00"})))
+        vector.triggerRepaint()
+        canvas.setExtent(vector.extent())
+        canvas.refresh()
+        drawn()
+        picture = canvas.grab().toImage()
+        green = [x for x in range(0, width, 2)
+                 if any(picture.pixelColor(x, y).name() == "#00ff00" for y in range(60, canvas.height(), 10))]
+        check(any(x < middle - 20 for x in green) and any(x > middle + 20 for x in green),
+              "SPLIT: the results are on both sides of the line")
+        controller.show_on_map("change-1")
+        wait_until(lambda: compare.is_shown, 5)
+        drawn()
+
+        # drag the handle
+        handle = compare.line
+        at = handle.rect().center()
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=at)
+        for x in (middle - 100, middle - 200):
+            local = handle.mapFrom(canvas, handle.mapTo(canvas, at))
+            local.setX(local.x() + x - compare.line_x())
+            APP.sendEvent(handle, mouse_move(handle, local))
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=at)
+        check(abs(compare.line_x() - (middle - 200)) <= 1 and side(middle - 60) == "newer"
+              and side(middle - 260) == "older",
+              f"SPLIT: the border follows the handle ({compare.line_x()} from {middle})")
+        compare.move_line(4)
+        check(texts() == ["1 Mar 2026"], f"…a caption without room on its side goes ({texts()})")
+        compare.move_line(-50)
+        check(compare.line_x() == 0 and compare.line.isVisible(), "…the line stops at the edge of the map")
+        compare.move_line(middle)
+        check(canvas.childAt(middle - 60, canvas.height() // 2) is canvas.viewport(),
+              "…beside the line the mouse goes to the map, so the map tools work on both sides")
+
+        # move, zoom, turn
+        for text, change in (("zoomed", lambda: canvas.zoomByFactor(0.5)), ("turned", lambda: canvas.setRotation(30)),
+                             ("turned back", lambda: canvas.setRotation(0))):
+            change()
+            drawn()
+            sides = side(middle - 60), side(middle + 60)
+            check(sides == ("older", "newer"), f"SPLIT: …also when the map is {text} ({sides})")
+        # drag the map with the pan tool: the canvas shifts its scene until the button is released
+        tool, view = canvas.mapTool(), canvas.viewport()
+        pan = QgsMapToolPan(canvas)
+        canvas.setMapTool(pan)
+        for dx in (120, -120):
+            start = QPoint(middle, 100)
+            QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=start)
+            for part in (dx // 2, dx):
+                APP.sendEvent(view, mouse_move(view, start + QPoint(part, 0)))
+            sides = side(middle - 20), side(middle + 20)
+            check(sides == ("older", "newer"), f"SPLIT: …and while it is dragged by {dx} px ({sides})")
+            QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=start + QPoint(dx, 0))
+            drawn()
+        canvas.setMapTool(tool) if tool else canvas.unsetMapTool(pan)
+
+        # a finished rendering goes at once, with its picture
+        gone = []
+        gc.disable()
+        try:
+            for _ in range(3):
+                canvas.refresh()
+                wait_until(lambda: compare._job is not None, 5)
+                compare._job.destroyed.connect(lambda *_: gone.append(1))
+                drawn()
+            check(wait_until(lambda: len(gone) == 3, 3), f"SPLIT: a finished rendering is freed ({len(gone)} of 3)")
+        finally:
+            gc.enable()
+
+        size = iface.window.size()
+        iface.window.resize(1000, 700)
+        wait_until(lambda: canvas.width() != width, 3)
+        drawn()
+        check(compare.line_x() == round(canvas.width() * compare.share)
+              and compare.line.height() == canvas.height(), "SPLIT: the line follows the size of the map")
+        iface.window.resize(size)
+        wait_until(lambda: canvas.width() == width, 3)
+
+        # one image off in the Layers panel
+        older, newer = layers.compared_layers("change-1")
+        node = project.layerTreeRoot().findLayer(newer.id())
+        node.setItemVisibilityChecked(False)
+        check(wait_until(lambda: not compare.is_shown, 5) and not compare.line.isVisible() and texts() == [],
+              "SPLIT: with one image switched off, the map is not split")
+        node.setItemVisibilityChecked(True)
+        check(wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle - 60) == "older"
+              and compare.line.isVisible(), "…and it is again when the image is on")
+
+        # close it, and open it again from the card
+        compare.close_button.click()
+        drawn()
+        check(not compare.is_open and side(middle - 60) == "newer" and len(layers.layers_for("change-1")) == 3,
+              "SPLIT: ✕ brings one map back, and the layers stay")
+        node.setItemVisibilityChecked(False)
+        plugin.dock.content.processings.zoomTo.emit("change-1")
+        check(wait_until(lambda: compare.is_shown, 5) and node.isVisible() and drawn()
+              and side(middle - 60) == "older" and side(middle + 60) == "newer",
+              "…“Show on map” splits it again, with both images on")
+
+        # another result of the same place, added later, lies over this one
+        green, grey = (60, 200, 60), (120, 120, 120)
+        images.update({"older-4": plain_image(folder, "older-4", green),
+                       "newer-4": plain_image(folder, "newer-4", grey)})
+        check(load("change-4", [source(0, "older-4", "2015-01-01"), source(1, "newer-4", "2016-01-01")])
+              and wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle + 60) not in ("older", "newer"),
+              "SPLIT: a second result of the same place is split between its own images")
+        controller.show_on_map("change-1")
+        wait_until(lambda: compare.is_shown, 5)
+        drawn()
+        sides = side(middle - 60), side(middle + 60)
+        check(sides == ("older", "newer") and texts() == ["14 Oct 2013", "1 Mar 2026"],
+              f"…“Show on map” of the first one shows its own images under its dates ({sides}, {texts()})")
+        check(len(layers.layers_for("change-1")) == 3 and len(layers.layers_for("change-4")) == 3
+              and all(project.layerTreeRoot().findLayer(layer.id()) for layer in layers.layers_for("change-1")),
+              "…and no layer is lost")
+
+        # the older image dragged over the newer one
+        older, newer = layers.compared_layers("change-1")
+        node = project.layerTreeRoot().findLayer(older.id())
+        node.parent().insertChildNode(0, node.clone())
+        node.parent().removeChildNode(node)
+        check(wait_until(lambda: not compare.is_shown, 5), "SPLIT: with the older image on top, the map is not split")
+        controller.show_on_map("change-1")
+        check(wait_until(lambda: compare.is_shown, 5) and drawn() and side(middle - 60) == "older"
+              and side(middle + 60) == "newer", "…“Show on map” puts the newer one on top again")
+        older, newer = layers.compared_layers("change-1")
+
+        # other results end it, and so does removing an image
+        check(load("change-2", []) and not compare.is_open, "SPLIT: the results of another model end the split")
+        controller.show_on_map("change-1")
+        check(compare.is_open and wait_until(lambda: compare.is_shown, 5), "…and “Show on map” brings it back")
+        canvas.refresh()                                   # the image goes while the map is drawn
+        project.removeMapLayer(older.id())
+        check(not compare.is_open and layers.compared_layers("change-1") is None,
+              "SPLIT: it ends when one of its images is removed")
+        canvas.refresh()
+        drawn()
+        older_only = [source(0, "older", "2013-10-14"), source(1, "newer", "2026-03-01")]
+        older_only[1]["rasterLayer"] = None
+        check(load("change-3", older_only) and not compare.is_open,
+              "SPLIT: with one image missing from the answer, the results load on one map")
+    finally:
+        compare.close()
+        canvas.setRotation(0)
+        layers.tile_raster = saved_tile_raster
+        for name in ("change-1", "change-2", "change-3", "change-4"):
+            layers.remove(layers.layers_for(name))
+        for node in others:
+            node.setItemVisibilityChecked(True)
+        bridge.deleteLater()
+        canvas.setRenderFlag(saved_flags)
+        QCoreApplication.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)
+        canvas.setLayers([])
+
+
+def mouse_move(widget, pos):
+    """A mouse move with the left button down, on Qt 5 and Qt 6."""
+    from qgis.PyQt.QtCore import QPointF
+    from qgis.PyQt.QtGui import QMouseEvent
+    return QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(widget.mapToGlobal(pos)),
+                       Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
 
 
 def check_results_loading_flag(iface, plugin):
@@ -3176,8 +3594,9 @@ def check_sort_projects(iface, plugin, state):
 
 def check_custom_models(iface, controller, state):
     """The account's custom models (`kind: custom` in /user/status) are cards first in the gallery's "Custom models"
-    section, newest first, ready to use: choosing one sets that model, even when the project doesn't list it. Lab
-    and Mapflow's models are not among them. Everything the function changes is restored."""
+    section, newest first, ready to use: choosing one sets that model, even when the project doesn't list it. The
+    lab models follow them, those of /user/status and those of GET /models/lab; Mapflow's models are not among
+    them. Everything the function changes is restored."""
     session = controller.session
     extra = [fixtures.CUSTOM_SOLAR, fixtures.LAB_POOLS, fixtures.CUSTOM_ROOFS]
     status = dict(fixtures.STATUS, models=fixtures.STATUS["models"] + extra)
@@ -3192,9 +3611,8 @@ def check_custom_models(iface, controller, state):
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is not None, 5),
               "CUSTOM: the account's custom models become scenarios")
         custom = [s.id for s in controller.catalogue.in_category("custom")]
-        check(custom[:2] == ["model:wd-custom-roofs", "model:wd-custom-solar"]
-              and "model:wd-lab-pools" not in custom,
-              f"CUSTOM: first in Custom models, newest first, no Lab ({custom})")
+        check(custom[:3] == ["model:wd-custom-roofs", "model:wd-custom-solar", "model:wd-lab-pools"],
+              f"CUSTOM: first in Custom models, newest first, then the Lab one ({custom})")
         controller.open_gallery()
         gallery = controller.gallery
         gallery.show_category("custom")
@@ -3248,6 +3666,36 @@ def check_custom_models(iface, controller, state):
         check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-pools",
                          3),
               "CUSTOM: …a click on it sets the model")
+
+        # A lab model neither /user/status nor the project lists comes from GET /models/lab (spec/002_api.md)
+        roofs = dict(fixtures.LAB_POOLS, id="wd-lab-roofs", name="Roof materials", displayName="🏠 Roof materials",
+                     description="")
+        state.lab_models = [{"workflowDef": roofs, "activeOnAccount": False, "activeProjectIds": []}]
+        session.load_lab_models()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-lab-roofs") is not None, 5)
+              and any(r[1] == "/models/lab" for r in state.requests),
+              "LAB: a model of GET /models/lab becomes a card")
+        custom = [s.id for s in controller.catalogue.in_category("custom")]
+        check(custom.index("model:wd-lab-roofs") > custom.index("model:wd-custom-solar"),
+              f"LAB: …after the account's custom models ({custom})")
+        controller.content.open_run()
+        ids = [run._model_ids[i] for i in range(run.model_combo.count())]
+        items = [run.model_combo.itemText(i) for i in range(run.model_combo.count())]
+        check("wd-lab-roofs" in ids and "Roof materials · lab" in items,
+              f"LAB: the run form offers it, named as a lab model ({items})")
+        controller.open_gallery()
+        gallery.show_category("custom")
+        gallery.open_scenario("model:wd-lab-roofs")
+        check(gallery.chips.text().startswith("Lab") and gallery.primary.text() == "Use this scenario"
+              and gallery.detail_long.text().startswith("A new Mapflow model"),
+              f"LAB: its card says Lab, not Your model, and is ready to use ({gallery.chips.text()!r})")
+        gallery.primary.click()
+        check(wait_until(lambda: controller.draft.model is not None and controller.draft.model.id == "wd-lab-roofs",
+                         3), "LAB: Use sets that model")
+        state.lab_models = []
+        session.load_lab_models()
+        check(wait_until(lambda: controller.catalogue.get("model:wd-lab-roofs") is None, 5),
+              "LAB: a model gone from GET /models/lab leaves the gallery")
         state.status = None
         refresh()
         check(wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5),
@@ -3257,7 +3705,10 @@ def check_custom_models(iface, controller, state):
     finally:
         state.status = None
         refresh()
-        wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None, 5)
+        if session.lab_models:
+            state.lab_models = []
+            session.load_lab_models()
+        wait_until(lambda: controller.catalogue.get("model:wd-custom-solar") is None and not session.lab_models, 5)
         if controller.gallery is not None:
             controller.gallery.close()
         controller.custom_setup()
@@ -5540,8 +5991,9 @@ def check_tile_layers(iface, plugin, state, api_url):
               f"below it ({below_heading})")
         controller.chosen_image = None
         controller.refresh_run()
-        check(kinds == ["mosaic", "provider", "tile"] and with_catalog == ["mosaic", "provider", "catalog", "tile"],
-              f"TILE LAYERS: the rows are My imagery, the providers, the catalog image, the tile layers "
+        check(kinds == ["mosaic", "provider", "wayback", "tile"]
+              and with_catalog == ["mosaic", "provider", "wayback", "catalog", "tile"],
+              f"TILE LAYERS: the rows are My imagery, the providers, Esri Wayback, the catalog image, the tile layers "
               f"({kinds}, {with_catalog})")
 
         # ---------- disabled layers ----------
@@ -6060,9 +6512,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
     plugin uses it (a request, a layer source), an address that goes back to the server is not changed, the saved
     sign-in is the same, and the report names the domain. The variable is removed in a `finally`."""
     import dataclasses
-    key = "variables/mapflow_ru"
-    settings = QgsSettings()
-    saved_value = settings.value(key)
+    saved_variables = QgsApplication.customVariables()      # QGIS knows the settings key: 4.2 changed it
     real_nam = None
     plugin = None
     try:
@@ -6076,7 +6526,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
         check(first.services[1].config.domain == "mapflow.ai", "RU: …and uses the default domain")
         first.unload()
 
-        settings.setValue(key, " True ")
+        QgsApplication.setCustomVariable("mapflow_ru", " True ")
         plugin = classFactory(iface)
         plugin.initGui()
         plugin.toggle(True)
@@ -6200,10 +6650,7 @@ def check_mapflow_ru(iface, classFactory, state, links, api_url):
     finally:
         if real_nam is not None:
             plugin.services[0]._nam = real_nam
-        if saved_value is None:
-            settings.remove(key)
-        else:
-            settings.setValue(key, saved_value)
+        QgsApplication.setCustomVariables(saved_variables)
         if plugin is not None:
             plugin.unload()
         wait_until(lambda: False, 0.2)
@@ -6267,7 +6714,7 @@ def check_unload(iface, classFactory, state):
         timers = plugin_timers([fresh.dock, *windows, controller, *fresh.services])
         check(any(t.isActive() for t in timers) and http._pending,
               f"unload: timers run and a request is pending before the unload ({len(timers)} timers)")
-        dock = fresh.dock
+        dock, strip = fresh.dock, controller.timeline
         # a tile layer whose name the plugin watches; the slot is counted at the class, so a connection that
         # outlives the unload shows even though the slot ignores a stopped controller
         from mapflow_next.controller import Controller
@@ -6296,6 +6743,7 @@ def check_unload(iface, classFactory, state):
             QgsProject.instance().removeMapLayer(watched_layer.id())
         check_unloaded("unload", iface, state, {"windows": windows, "dock": dock, "timers": timers, "http": http,
                                                 "late": late})
+        check(wait_until(lambda: all_deleted([strip]), 3), "unload: …and the timeline over the map")
         # reload
         again = classFactory(iface)
         again.initGui()
@@ -7001,6 +7449,7 @@ def main():
     check_the_guard(iface, plugin, url, settings, state)
     check_result_conversion(iface, plugin)
     check_conversion_layer_names()
+    check_split_map(iface, plugin)
     check_results_loading_flag(iface, plugin)
     check_virtual_guard(iface, plugin)
     check_paint_guard(iface, plugin)
@@ -8360,61 +8809,59 @@ def main():
         controller.refresh_run()
 
     check(controller.draft.aoi is not None, "SEVERAL SOURCES: the form has an area")
-    fresh_groups("wd-change")
-    check(group_titles() == ["Before", "After"] and len(run.source_group_rows) == 2,
-          f"SEVERAL SOURCES: a model with 2 sources shows 2 groups titled with the labels ({group_titles()})")
-    check(run.imagery_hint.isVisibleTo(run) and run.imagery_hint.text().startswith("Before is the earlier image"),
-          f"…and says Before is the earlier image, After the later one ({run.imagery_hint.text()})")
-    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0,
-          "…the 1-source rows and the search link are not shown")
-    mine = [group_row(i, "My imagery") for i in range(2)]
+    fresh_groups("wd-triple")
+    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
+          f"SEVERAL SOURCES: a model with 3 sources shows 3 groups titled with the labels ({group_titles()})")
+    check(not run.find_link.isVisibleTo(run) and not run.rows_box.count() and run.groups_box.count() > 0
+          and not run.wayback_panel.isVisibleTo(run),
+          "…the 1-source rows, the search link and the dates of Esri Wayback are not shown")
+    mine = [group_row(i, "My imagery") for i in range(3)]
     check(all(r is not None and not r.isEnabled() and r.meta.text() == controller_module.SEVERAL_SOURCES_HINT
               for r in mine), "…My imagery is disabled in each group, with the hint")
     check(all(group_row(i, "Mapbox Satellite") is not None and group_row(i, "Mapbox Satellite").isEnabled()
-              for i in range(2)), "…each group lists the data providers")
+              for i in range(3)), "…each group lists the data providers")
     check(not run.run_button.isEnabled(), "…Run is off while no source is chosen")
     QTest.mouseClick(mine[0], Qt.MouseButton.LeftButton)        # a disabled row does nothing
     controller.on_source_imagery(1, "catalog")                   # and the controller refuses it too
-    check(controller.draft.imagery is None and controller.draft.extra_imagery == [],
+    check(controller.draft.imagery is None and not any(controller.draft.extra_imagery),
           "…My imagery and the catalog image can't be chosen in a group")
     click_row(0, "Mapbox Satellite")
     pick_zoom(0, "Mapbox Satellite", 17)
     check(controller.draft.imagery.zoom == 17 and not run.run_button.isEnabled()
-          and any("Choose imagery for After." in w.text() for w in run.findChildren(QLabel)),
-          "…Run is off while one group is empty, and that group says so")
+          and any("Choose imagery for Middle." in w.text() for w in run.findChildren(QLabel)),
+          "…Run is off while a group is empty, and that group says so")
     click_row(1, "Mapbox Satellite")
     pick_zoom(1, "Mapbox Satellite", 17)
     check(not run.run_button.isEnabled() and any("same imagery" in w.text() for w in run.findChildren(QLabel)),
-          "…Run is off when both groups have the same provider and zoom")
+          "…Run is off when two groups have the same provider and zoom")
     check(sum(1 for w in run.findChildren(QLabel) if "same imagery" in w.text()) == 1,
           "…the duplicate error shows once, under the later group")
     pick_zoom(1, "Mapbox Satellite", 18)
     check(controller.draft.source(0).zoom == 17 and controller.draft.source(1).zoom == 18,
           "…each group keeps its own zoom")
-    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
-          "…the cost answer comes from cost/details/v2")
-    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
-          and controller.server_cost == controller.cost_details.total == 70
-          and "70" in run.cost_value.text()
-          and run.cost_sources.text().splitlines() == ["Before: 10 credits", "After: 30 credits",
-                                                       "Processing: 30 credits"],
-          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
-          f"{run.cost_sources.text()!r})")
-    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
 
-    # a QGIS tile layer in the second group
+    # a QGIS tile layer in the last group
     layer = QgsRasterLayer("type=xyz&url=https://tiles.example.org/a/%7Bz%7D/%7Bx%7D/%7By%7D.png&zmax=19&zmin=0",
                            "Group tiles", "wms")
     QgsProject.instance().addMapLayer(layer)
     controller.refresh_run()
-    check(group_row(1, "Group tiles") is not None and group_row(0, "Group tiles") is not None,
+    check(all(group_row(i, "Group tiles") is not None for i in range(3)),
           "…QGIS tile layers are listed in each group")
-    click_row(1, "Group tiles")
-    check(controller.draft.source(1).kind == "tile" and controller.draft.source(0).kind == "provider"
-          and run.group_open((1, controller_module.TILE_GROUP), run._source_groups)
+    click_row(2, "Group tiles")
+    check(controller.draft.source(2).kind == "tile" and controller.draft.source(0).kind == "provider"
+          and run.group_open((2, controller_module.TILE_GROUP), run._source_groups)
           and not run.group_open((0, controller_module.TILE_GROUP), run._source_groups),
-          "…a tile layer is chosen for source 1 only, and only its group's heading is open")
-    click_row(1, "Mapbox Satellite")
+          "…a tile layer is chosen for its source only, and only its group's heading is open")
+    check(wait_until(lambda: controller.cost_details is not None and run.cost_sources.isVisibleTo(run), 6),
+          "…the cost answer comes from cost/details/v2")
+    check(any(r[1] == "/processing/cost/details/v2" for r in state.requests)
+          and controller.server_cost == controller.cost_details.total == 100
+          and "100" in run.cost_value.text()
+          and run.cost_sources.text().splitlines() == ["Image 1: 10 credits", "Middle: 30 credits",
+                                                       "Image 3: 30 credits", "Processing: 30 credits"],
+          f"…the form shows the total and the cost of each source ({run.cost_value.text()!r}, "
+          f"{run.cost_sources.text()!r})")
+    check(run.run_button.isEnabled(), "…Run is on when all groups are set and differ")
 
     # the request
     starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
@@ -8423,19 +8870,178 @@ def main():
     check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
           "SEVERAL SOURCES: a click on Run starts the processing")
     body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
-    check(body["params"] == {"sources": [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
-                                         {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]},
+    check(body["params"]["sources"][:2] == [{"dataProvider": {"providerName": "mapbox", "zoom": "17"}},
+                                            {"dataProvider": {"providerName": "mapbox", "zoom": "18"}}]
+          and list(body["params"]["sources"][2]) == ["userDefined"] and list(body["params"]) == ["sources"],
           f"…the body has params.sources in the order of the groups, and no sourceParams ({body['params']})")
     wait_until(lambda: not controller.starting, 5)
     content.open_run()
 
-    # titles when a label is null, and a model of 3 sources
+    # ---------- change detection on two dates of Esri Wayback (spec/002_G § Change detection) ----------
+    from mapflow_next.core.wayback import Release
+
+    def esri_ms(day):
+        from datetime import date
+        return (date.fromisoformat(day) - date(1970, 1, 1)).days * 86400000
+
+    class EsriAnswers:
+        """Esri Wayback as the service sees it, without the network: 7 releases; at the area, the tile changes
+        at 94, 92 and 90; each answer comes a moment later, as a real one does."""
+        CAPTURED = {94: "2025-03-20", 92: "2019-06-30", 90: "2013-10-14"}
+        CHAIN = {95: {"data": [1], "select": [94]}, 93: {"data": [1], "select": [92]},
+                 91: {"data": [1], "select": [90]}}
+
+        def __init__(self):
+            self.asked, self.aborted, self.ids = [], set(), 0
+
+        def _later(self, done, answer):
+            self.ids += 1
+            request = self.ids
+            QTimer.singleShot(5, lambda: request in self.aborted or done(answer))     # aborted: never answers
+            return request
+
+        def releases(self, done, _failed):
+            self.asked.append(("releases",))
+            return self._later(done, [Release(n, f"2025-0{9 - i}-01", f"World_Imagery_Metadata_r{n}")
+                                      for i, n in enumerate(range(95, 88, -1))])
+
+        def tilemap(self, _attempt, release, zoom, _row, _column, done, _failed):
+            self.asked.append(("tilemap", release, zoom))
+            return self._later(done, self.CHAIN.get(release, {"data": [0]}))
+
+        def capture(self, release, zoom, _longitude, _latitude, done, _failed):
+            self.asked.append(("capture", release.number, zoom))
+            return self._later(done, {"features": [{"attributes": {
+                "SRC_DATE2": esri_ms(self.CAPTURED[release.number]), "SAMP_RES": 0.3, "NICE_DESC": "Maxar"}}]})
+
+        def area_captures(self, release, zoom, _rings, done, _failed):
+            self.asked.append(("area", release.number, zoom))
+            world = [[-180, -85], [-180, 85], [180, 85], [180, -85], [-180, -85]]
+            return self._later(done, {"features": [{"attributes": {
+                "SRC_DATE2": esri_ms(self.CAPTURED[release.number])}, "geometry": {"rings": [world]}}]})
+
+        def abort(self, request_id):
+            self.aborted.add(request_id)
+
+    esri = EsriAnswers()
+    saved_esri, saved_tiles = controller.wayback.api, controller_module.TILE_URL
+    controller.wayback.api = esri
+    controller_module.TILE_URL = "http://127.0.0.1:9/{release}/{z}/{y}/{x}"     # no tile from Esri itself
     fresh_groups("wd-pair")
-    check(group_titles() == ["Image 1", "Image 2"] and "Before is" not in run.imagery_hint.text(),
-          f"SEVERAL SOURCES: null labels give {group_titles()}, without the Before/After hint")
-    fresh_groups("wd-triple")
-    check(group_titles() == ["Image 1", "Middle", "Image 3"] and len(run.source_group_rows) == 3,
-          f"…a model of 3 sources shows 3 groups ({group_titles()})")
+    check(not group_titles() and run.wayback_panel.isVisibleTo(run)
+          and [t.text() for t in run.wayback_slot_titles] == ["Image 1", "Image 2"]
+          and "Before is" not in run.imagery_hint.text(),
+          f"CHANGE DETECTION: any model with 2 sources takes two dates of Esri Wayback, no groups ({group_titles()})")
+    fresh_groups("wd-change")
+    model_zoom = controller.draft.model.wayback_zoom
+
+    def chosen():
+        return [c.wayback.captured if c is not None and c.wayback else None for c in controller.draft.source_choices()]
+
+    check(wait_until(lambda: not controller.wayback.searching and chosen() == ["2013-10-14", "2025-03-20"], 8),
+          f"CHANGE DETECTION: Esri Wayback is searched at the area and the oldest and newest dates are chosen "
+          f"({chosen()}, {esri.asked[:4]})")
+    check(not group_titles() and run.wayback_box.indexOf(run.wayback_panel) >= 0 and not run._rows
+          and [c.count() for c in run.wayback_combos] == [3, 3]
+          and [c.currentData() for c in run.wayback_combos] == ["2013-10-14", "2025-03-20"]
+          and not run.find_link.isVisibleTo(run),
+          "…the form shows two dates, of the three found, in place of the imagery rows")
+    check(wait_until(lambda: run.run_button.isEnabled(), 8),
+          "…Run is on once the dates over the area are in")
+    check(sorted(a[1] for a in esri.asked if a[0] == "area") == [90, 94]
+          and all(a[2] == model_zoom for a in esri.asked if a[0] == "area"),
+          f"…the dates over the area are asked for the two images only ({[a for a in esri.asked if a[0] == 'area']})")
+    dated_costs = ["14 Oct 2013: 10 credits", "20 Mar 2025: 30 credits"]
+    check(wait_until(lambda: run.cost_sources.text().splitlines()[:2] == dated_costs, 6),
+          f"…the cost of each image is titled with its date ({run.cost_sources.text()!r})")
+
+    # Compare on the map: the map split between the two dates, older left
+    def wayback_layers():
+        return sorted(lyr.name() for lyr in QgsProject.instance().mapLayers().values()
+                      if lyr.name().startswith("Esri Wayback"))
+
+    check(run.wayback_compare.isVisibleTo(run) and run.wayback_compare.text() == "Compare on the map",
+          "CHANGE DETECTION: Compare on the map is under the two dates")
+    run.wayback_compare.click()
+    check(wait_until(lambda: controller.compare.is_open and run.wayback_compare.text() == "Stop comparing", 4),
+          f"…a click splits the map and the button stops it ({run.wayback_compare.text()!r})")
+    check(wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 20 Mar 2025"],
+          f"…between the previews of the two dates ({wayback_layers()})")
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: chosen() == ["2013-10-14", "2019-06-30"] and controller.compare.is_open
+                     and wayback_layers() == ["Esri Wayback · 14 Oct 2013", "Esri Wayback · 30 Jun 2019"], 6),
+          f"…another date: the split follows it ({chosen()}, {wayback_layers()})")
+    run.wayback_compare.click()
+    check(wait_until(lambda: not controller.compare.is_open and not wayback_layers()
+                     and run.wayback_compare.text() == "Compare on the map", 4),
+          f"…Stop comparing ends the split and takes the previews off ({wayback_layers()})")
+
+    check_wayback_timeline(iface, plugin, esri, chosen, wayback_layers)
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    wait_until(lambda: run.run_button.isEnabled(), 6)
+
+    # one date in both: Run is off, and back
+    position = run.wayback_combos[1].findData("2013-10-14")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: not run.run_button.isEnabled()
+                     and any("one date" in w.text() for w in run.findChildren(QLabel) if w.isVisibleTo(run)), 4),
+          "CHANGE DETECTION: the same date twice turns Run off and says so")
+    position = run.wayback_combos[1].findData("2019-06-30")
+    run.wayback_combos[1].setCurrentIndex(position)
+    run.wayback_combos[1].activated.emit(position)
+    check(wait_until(lambda: run.run_button.isEnabled(), 6), "…another date turns it on again")
+
+    # the request: older first, one zoom, the date over the area
+    starts = len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")])
+    run.run_button.click()
+    check(wait_until(lambda: len([r for r in state.requests if r[:2] == ("POST", "/processings/v2")]) == starts + 1, 8),
+          "CHANGE DETECTION: a click on Run starts the processing")
+    body = [r for r in state.requests if r[:2] == ("POST", "/processings/v2")][-1][2]
+    wayback = [{"imagerySearch": {"dataProvider": "esri_wayback", "imageIds": [release], "zoom": model_zoom,
+                                  "acquisitionDate": day}} for release, day in (("90", "2013-10-14"),
+                                                                                ("92", "2019-06-30"))]
+    check(body["params"] == {"sources": wayback} and mock_server.valid_processing(body),
+          f"…the body has the two images, older first, on one zoom, with their dates ({body['params']})")
+    wait_until(lambda: not controller.starting, 5)
+
+    # Run again: the two images and their dates come back, and Run waits for nothing
+    item = fixtures.processing_json("cd-again", "OK", 100, name="Run cd-again")
+    item["workflowDef"] = {"id": "wd-change", "name": fixtures.TWO_SOURCES["name"]}
+    item["params"] = {}
+    item["sources"] = [{"index": i, "label": label, "sourceParams": source}
+                       for i, (label, source) in enumerate(zip(("before", "after"), wayback))]
+    processings.items.insert(0, ProcessingModel.from_api(item))
+    asked = len(esri.asked)
+    content.processings.duplicate.emit("cd-again")
+    check(wait_until(lambda: controller.draft.aoi is not None and controller.draft.name == "Run cd-again", 6)
+          and chosen() == ["2013-10-14", "2019-06-30"]
+          and [c.acquisition_date for c in controller.draft.source_choices()] == ["2013-10-14", "2019-06-30"],
+          f"CHANGE DETECTION: Run again restores the two images with their dates ({chosen()})")
+    check(wait_until(lambda: run.run_button.isEnabled(), 6)
+          and not [a for a in esri.asked[asked:] if a[0] == "area"],
+          "…Run is on without asking the dates over the area again")
+    check(any("of that run" in note.text() for note in run.wayback_notes),
+          f"…the notes say the dates are those of that run ({[n.text() for n in run.wayback_notes]})")
+    wait_until(lambda: not controller.wayback.searching, 5)
+    strip, image = controller.timeline, controller._wayback_restored[0].wayback
+    check(strip.view.picked == ("2013-10-14", "2019-06-30") and len(strip.view.dates) == 3,
+          f"…the timeline has them chosen, among the dates found ({strip.view.picked})")
+    controller._wayback_restored[0] = type(controller._wayback_restored[0]).from_wayback(
+        dataclasses.replace(image, captured="2012-05-05"), "2012-05-05")
+    controller.refresh_run()
+    check(strip.view.picked == ("2012-05-05", "2019-06-30")
+          and [d.tip for d in strip.view.dates if d.key == "2012-05-05"] == ["5 May 2012 · of that run"],
+          f"…an image of that run that the search does not list has its own dot ({strip.view.picked})")
+    controller.on_wayback_pair("2012-05-05", "2025-03-20")
+    check(chosen() == ["2012-05-05", "2025-03-20"] and 0 in controller._wayback_restored,
+          f"…and it stays when the other date is changed ({chosen()})")
+    processings.items[:] = [p for p in processings.items if p.id != "cd-again"]
+    controller.wayback.api, controller_module.TILE_URL = saved_esri, saved_tiles
 
     # back to one source: the form is the 1-source form again
     controller.on_model("wd-buildings")

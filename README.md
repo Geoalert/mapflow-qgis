@@ -34,7 +34,8 @@ This is **Mapflow Next** (4.0), a redesign of the Mapflow plugin for **QGIS 3.28
 2. **Sign in.** Click the Mapflow button on the toolbar and sign in with your Mapflow account in the browser.
    No account yet? [Sign up](https://app.mapflow.ai).
 3. **Run.** On Start, pick a scenario, set the area and the imagery, check the cost and press Run.
-4. **Look at the results.** When the processing is done, its layers appear on the map.
+4. **Look at the results.** When the processing is done, its layers appear on the map. For change
+   detection, the map is split: the older image on the left, the newer one on the right. Drag the line to compare them.
 
 | Start | The run form | Processings |
 |---|---|---|

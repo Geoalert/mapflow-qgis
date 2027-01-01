@@ -43,6 +43,25 @@ MAPBOX = {"id": "dp-1", "name": "mapbox", "displayName": "Mapbox Satellite",
 # Prices as Mapflow sends them: derived from tile counts, so not round
 ARCGIS = {"id": "dp-2", "name": "arcgis", "displayName": "ArcGIS World Imagery",
           "price": [{"zoom": 18, "priceSqKm": 2.1309329194574795}, {"zoom": 19, "priceSqKm": 8.523731677829918}]}
+# Esri Wayback as Mapflow lists it since backend V127 (December 2026): a default provider of every account, with no
+# price and no preview. Mapflow refuses it as a basemap (spec/002_G_esri_wayback.md § The provider row).
+ESRI_WAYBACK = {"id": "dp-3", "name": "esri_wayback", "displayName": "Esri Wayback", "price": []}
+
+# Esri Wayback's WMTSCapabilities.xml, cut to four layers and out of date order as Esri lists them: newest first is
+# the plugin's own order. The last layer has no release number in its address and is left out.
+WAYBACK_CAPABILITIES = """<?xml version="1.0" encoding="UTF-8"?><Capabilities><Contents>
+<Layer><ows:Title>World Imagery (Wayback 2018-06-27)</ows:Title> <ows:Identifier>WB_2018_R08</ows:Identifier>
+<Style isDefault="true"><ows:Title>Default</ows:Title></Style><ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/48232/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2025-03-20)</ows:Title> <ows:Identifier>WB_2025_R03</ows:Identifier>
+<ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/22252/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2014-02-20)</ows:Title> <ows:Identifier>WB_2014_R01</ows:Identifier>
+<ResourceURL format="image/jpeg" resourceType="tile"
+template="https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/{TileMatrixSet}/MapServer/tile/10/{TileMatrix}/{TileRow}/{TileCol}"/></Layer>
+<Layer><ows:Title>World Imagery (Wayback 2020-01-08)</ows:Title> <ows:Identifier>WB_2020_R01</ows:Identifier>
+</Layer>
+</Contents></Capabilities>"""
 
 # The options' descriptions come here, in models[].blocks[]: the project's workflowDefs have them empty
 # Models made for an account, as /user/status lists them since it marks each model's `kind` (the shape of the
@@ -60,7 +79,8 @@ CUSTOM_ROOFS = {"id": "wd-custom-roofs", "name": "[custom] Roofs test site", "de
 LAB_POOLS = {"id": "wd-lab-pools", "name": "Swimming pools", "description": "Custom model: swimming pools.",
              "kind": "lab", "pricePerSqKm": 10, "blocks": []}
 
-STATUS = {"billingType": "CREDITS", "remainingCredits": 1240, "remainingArea": 0, "dataProviders": [MAPBOX, ARCGIS],
+STATUS = {"billingType": "CREDITS", "remainingCredits": 1240, "remainingArea": 0,
+          "dataProviders": [MAPBOX, ARCGIS, ESRI_WAYBACK],
           "searchDataProviders": [{"name": "maxar"}], "reviewWorkflowEnabled": False, "maxAoisPerProcessing": 10,
           "models": [BUILDINGS, FOREST, ROADS]}
 

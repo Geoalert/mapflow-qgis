@@ -157,9 +157,15 @@ class Results(QObject):
 
     def _with_imagery(self, processing: Processing, vectors: list) -> None:
         """Add the source imagery under the results (the extent of each comes from its tilejson), then zoom.
-        A processing with several sources gets one raster per source that has one, in index order."""
+        A processing with several sources gets one raster per source that has one, in index order. The two of
+        change detection are marked as the sides of the split map, the newer one above."""
+        compared = processing.compared
+
         @self._continuing(processing)
-        def finish(rasters: List[QgsMapLayer]):
+        def finish(slots: List[Optional[QgsMapLayer]]):
+            if len(compared) == 2 and len(slots) == 2 and all(slots):
+                self.layers.mark_compared(*slots, (compared[0].caption, compared[1].caption))
+            rasters = [raster for raster in slots if raster is not None]
             added = [self.layers.add(raster, processing.id) for raster in rasters]
             for vector in reversed(vectors):
                 added.append(self.layers.add(vector, processing.id))
@@ -169,8 +175,8 @@ class Results(QObject):
 
         if processing.is_multi_source:
             wanted = [(source.raster_tile_url, source.raster_tilejson_url,
-                       f"{processing.name} · {source.title}")
-                      for source in processing.sources if source.raster_tile_url]
+                       f"{processing.name} · {source.caption if compared else source.title}")
+                      for source in compared or processing.sources if source.raster_tile_url]
         elif processing.raster_tile_url:
             wanted = [(processing.raster_tile_url, processing.raster_tilejson_url, f"{processing.name} · imagery")]
         else:
@@ -186,7 +192,7 @@ class Results(QObject):
             rasters[slot] = raster
             pending[0] -= 1
             if pending[0] == 0:
-                finish([r for r in rasters if r is not None])
+                finish(rasters)
 
         for slot, (tile_url, tilejson_url, name) in enumerate(wanted):
             self._raster(processing, tile_url, tilejson_url, name, lambda raster, slot=slot: arrived(slot, raster))

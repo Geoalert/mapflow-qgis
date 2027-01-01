@@ -340,6 +340,117 @@ def _run():
     check(not run.source_group_titles and run.find_link.isVisibleTo(run) and not run.groups_box.count(),
           "one source again: the groups are gone and the search link is back")
 
+    # Esri Wayback (spec/002_G): its dates under its row for one image, two dates for change detection
+    from mapflow_next.ui.run_page import WaybackDate, WaybackSlot, WaybackView
+    dates = [WaybackDate("2025-03-20", "20 Mar 2025 · 0.3 m"), WaybackDate("2013-10-14", "14 Oct 2013 · less detail")]
+    wayback_rows = rows + [ImageryRow(key="wayback", title="Esri Wayback", meta="20 Mar 2025 · zoom 18", price="Free",
+                                      previewable=True)]
+    picked = recorder(run.waybackDateChosen)
+    run.set_imagery(wayback_rows, "wayback", wayback=WaybackView(slots=[WaybackSlot(
+        "", dates, "2025-03-20", "Captured 20 Mar 2025 over your whole area.")]))
+    spin()
+    panel = run.wayback_panel
+    check(panel.isVisibleTo(run) and run.rows_box.indexOf(panel) == run.rows_box.indexOf(run._wayback_row) + 1
+          and run.wayback_combos[0].count() == 2 and run.wayback_notes[0].isVisibleTo(run),
+          "one image: the dates of Esri Wayback sit right under its row, with the note of the area")
+    run.scroll.ensureWidgetVisible(panel)
+    spin()
+    shot(content, "q6-03d-run-wayback-one")
+    run.wayback_combos[0].setCurrentIndex(1)
+    run.wayback_combos[0].activated.emit(1)
+    check(picked == [(0, "2013-10-14")], f"choosing a date says which ({picked})")
+    run.set_imagery(rows + wayback_rows[-1:], "provider:mapbox")
+    spin()
+    check(not panel.isVisibleTo(run) and run.rows_box.indexOf(panel) < 0, "another row chosen: the dates go")
+    asked = recorder(run.waybackRetry)
+    compared = recorder(run.waybackCompare)
+    run.set_wayback_pair(WaybackView(status="Finding images… 2 dates so far", slots=[
+        WaybackSlot("Image 1", dates, "2013-10-14"), WaybackSlot("Image 2", dates, "2025-03-20")], compare=False))
+    spin()
+    run.scroll.ensureWidgetVisible(run.imagery_card)
+    spin()
+    shot(content, "q6-03c-run-wayback-pair")
+    check(panel.isVisibleTo(run) and run.wayback_box.indexOf(panel) >= 0 and len(run.wayback_combos) == 2
+          and not run._rows and run.wayback_compare.isVisibleTo(run)
+          and [t.text() for t in run.wayback_slot_titles] == ["Image 1", "Image 2"],
+          "change detection: two dates in place of the rows, with Compare on the map")
+    run.wayback_compare.click()
+    run.set_wayback_pair(WaybackView(error="Esri Wayback is not answering. Try again in a minute.", retry=True))
+    spin()
+    run.wayback_retry.click()
+    check(compared and asked and run.wayback_error.isVisibleTo(run) and not run.wayback_combos,
+          "Compare and Try again emit their signals; an error shows without dates")
+    run.set_imagery(rows, "provider:mapbox")
+    spin()
+    check(not panel.isVisibleTo(run) and run.wayback_box.indexOf(panel) < 0 and len(run._rows) == len(rows),
+          "one source again after change detection: the rows are back, the dates gone")
+
+
+def timeline_views():
+    """What the timeline over the map shows: crowded dates, one of less detail; searching; Esri not answering."""
+    from mapflow_next.ui.wayback_timeline import TimelineDate, TimelineView
+    days = ("2011-08-14", "2013-10-14", "2015-06-02", "2017-04-21", "2019-06-30", "2019-07-20", "2019-09-02",
+            "2021-09-08", "2023-05-17", "2025-03-20")
+    dates = [TimelineDate(day, f"{day} · 0.3 m · Maxar", day < "2012") for day in reversed(days)]
+    return {"pair": TimelineView(dates, ("2013-10-14", "2025-03-20"), compare=False),
+            "less-detail": TimelineView(dates, ("2011-08-14", "2019-07-20"), "10 dates so far", compare=True),
+            "searching": TimelineView(status="Finding Esri Wayback images of your area…"),
+            "error": TimelineView(error="Esri Wayback is not answering. Try again in a minute.")}
+
+
+def shoot_timeline(theme, width=820):
+    from mapflow_next.ui.wayback_timeline import WaybackTimeline
+    canvas = QWidget()
+    canvas.resize(width, 260)
+    canvas.show()
+    strip = WaybackTimeline(canvas)
+    for name, view in timeline_views().items():
+        strip.show_view(view)
+        shot(strip, f"q6-16-timeline-{name}-{theme}")
+    return canvas, strip
+
+
+@step("timeline of Esri Wayback")
+def _timeline():
+    canvas, strip = shoot_timeline("light")
+    views = timeline_views()
+    check(strip.isVisible() and strip.retry_button.isVisible() and not strip.compare_button.isVisible(),
+          "timeline: Esri not answering shows Try again and no Compare")
+    asked = recorder(strip.retryRequested)
+    strip.retry_button.click()
+    strip.show_view(views["pair"])
+    spin()
+    chosen = recorder(strip.pairChosen)
+
+    def at(day):
+        return QPoint(round(strip.x_of(day)), 70)
+
+    QTest.mouseClick(strip, Qt.MouseButton.LeftButton, pos=at("2015-06-02"))
+    check(asked and chosen == [("2015-06-02", "2025-03-20")], f"timeline: a click emits both dates ({chosen})")
+    QTest.mouseMove(strip, at("2013-10-14"))
+    QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=at("2013-10-14"))
+    for day in ("2015-06-02", "2017-04-21"):
+        QTest.mouseMove(strip, at(day))
+        spin()
+    QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=at("2017-04-21"))
+    check(chosen[1:] == [("2017-04-21", "2025-03-20")], f"timeline: a drag emits once, on release ({chosen[1:]})")
+    strip._side = 1
+    strip.setFocus()
+    QTest.keyClick(strip, Qt.Key.Key_Left)
+    check(chosen[2:] == [("2013-10-14", "2023-05-17")], f"timeline: an arrow key moves one date ({chosen[2:]})")
+    QTest.mouseMove(strip, at("2019-06-30"))
+    spin()
+    check("Maxar" in strip.toolTip(), f"timeline: a dot has a tooltip ({strip.toolTip()!r})")
+    canvas.resize(479, 260)
+    spin()
+    check(not strip.isVisible(), "timeline: not on a map narrower than 480 px")
+    canvas.resize(480, 260)
+    spin()
+    check(strip.isVisible() and strip.x() == 10 and strip.geometry().right() < 480, "timeline: back on a wider one")
+    shot(strip, "q6-16-timeline-narrow")
+    strip.stop()
+    canvas.close()
+
 
 @step("tile login alert")
 def _tile_alert():
@@ -699,6 +810,9 @@ def _dark():
     content.show_signed_in()
     shot(content, "q6-12-dark", QSize(400, 880))
     check(True, "the dock renders with a dark palette")
+    canvas, strip = shoot_timeline("dark")
+    check(strip.isVisible(), "the timeline renders with a dark palette")
+    canvas.close()
 
 
 @step("network: browser sign-in and API calls on Qt 6")
